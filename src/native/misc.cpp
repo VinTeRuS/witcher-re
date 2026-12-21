@@ -78,11 +78,6 @@ F(CoCreateGuid) {
 }
 F(CLSIDFromString) { Return(c, 0x800401f3u, 2); }  // CO_E_CLASSSTRING
 F(CoSetProxyBlanket) { Return(c, 0, 8); }
-F(SysAllocString) { Return(c, 0, 1); }
-F(SysAllocStringLen) { Return(c, 0, 2); }
-F(SysFreeString) { Return(c, 0, 1); }
-F(VariantInit) { Return(c, 0, 1); }
-F(VariantClear) { Return(c, 0, 1); }
 F(VariantChangeType) { Return(c, 0x80004001u, 4); }
 F(CreateErrorInfo) { Return(c, 0x80004001u, 1); }
 F(SetErrorInfo) { Return(c, 0, 2); }
@@ -116,8 +111,7 @@ const ImportDef kMisc[] = {
     E("shell32.dll", SHGetFolderPathA), E("shlwapi.dll", PathRelativePathToA),
     E("ole32.dll", CoInitialize), E("ole32.dll", CoUninitialize), E("ole32.dll", CoCreateInstance),
     E("ole32.dll", CoCreateGuid), E("ole32.dll", CLSIDFromString), E("ole32.dll", CoSetProxyBlanket),
-    E("oleaut32.dll", SysAllocString), E("oleaut32.dll", SysAllocStringLen), E("oleaut32.dll", SysFreeString),
-    E("oleaut32.dll", VariantInit), E("oleaut32.dll", VariantClear), E("oleaut32.dll", VariantChangeType),
+    E("oleaut32.dll", VariantChangeType),
     E("oleaut32.dll", CreateErrorInfo), E("oleaut32.dll", SetErrorInfo), E("oleaut32.dll", GetErrorInfo),
     E("setupapi.dll", SetupDiGetClassDevsA), E("setupapi.dll", SetupDiEnumDeviceInterfaces),
     E("setupapi.dll", SetupDiGetDeviceInterfaceDetailA), E("setupapi.dll", SetupDiGetDeviceRegistryPropertyA),

@@ -372,14 +372,12 @@ U(CreateWindowExW) {
 static uint32_t g_kb_hook;
 static bool IsKeyMessage(uint32_t m) { return m == 0x100 || m == 0x101 || m == 0x104 || m == 0x105; }
 
-void PeekCommon(Ctx* c) {
+bool NextMessage(uint32_t out, uint32_t want, uint32_t filter_lo, uint32_t filter_hi, bool remove) {
     PumpSdl();
     ++g_peeks;
     if (g_trace_messages && (g_peeks % 200000) == 0)
         Log("PeekMessage: %llu calls, %llu with a message, %zu timers, queue %zu", (unsigned long long)g_peeks,
             (unsigned long long)g_peek_hits, g_timers.size(), g_queue.size());
-    uint32_t out = Arg(c, 0), filter_lo = Arg(c, 2), filter_hi = Arg(c, 3);
-    bool remove = (Arg(c, 4) & 1) != 0;
     std::unique_lock<std::mutex> lock(g_mutex);
 again:
     for (auto it = g_queue.begin(); it != g_queue.end(); ++it) {
@@ -403,10 +401,8 @@ again:
         W32(out + 24, 0);
         if (remove) g_queue.erase(it);
         ++g_peek_hits;
-        Return(c, 1, 5);
-        return;
+        return true;
     }
-    uint32_t want = Arg(c, 1);
     bool paint_wanted = !(filter_lo || filter_hi) || (0x000f >= filter_lo && 0x000f <= filter_hi);
     for (auto& [hwnd, pending] : g_paint_pending) {
         if (!pending || !paint_wanted || (want && want != hwnd)) continue;
@@ -418,10 +414,18 @@ again:
         W32(out + 20, 0);
         W32(out + 24, 0);
         ++g_peek_hits;
-        Return(c, 1, 5);
-        return;
+        return true;
     }
-    Return(c, 0, 5);
+    return false;
+}
+void PeekCommon(Ctx* c) {
+    Return(c, NextMessage(Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3), (Arg(c, 4) & 1) != 0), 5);
+}
+U(GetMessageA) {  // blocks; FALSE for WM_QUIT
+    uint32_t out = Arg(c, 0);
+    while (!NextMessage(out, Arg(c, 1), Arg(c, 2), Arg(c, 3), true))
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Return(c, R32(out + 4) != kWmQuit, 4);
 }
 U(PeekMessageW) { PeekCommon(c); }
 U(PeekMessageA) { PeekCommon(c); }
@@ -765,7 +769,7 @@ const ImportDef kUser32[] = {
     E(SetWindowLongA), E(MapVirtualKeyExA), E(GetKeyboardLayout), E(RegisterClassExA), E(UnregisterClassA),
     E(CreateWindowExA), E(DestroyWindow), E(wvsprintfA), E(wsprintfA), E(MessageBoxA), E(CharLowerBuffA),
     E(CallWindowProcA), E(DefWindowProcA), E(ShowCursor), E(GetSystemMetrics),
-    E(RegisterClassExW), E(RegisterClassA), E(CreateWindowExW), E(PeekMessageW), E(PeekMessageA), E(TranslateMessage),
+    E(RegisterClassExW), E(RegisterClassA), E(CreateWindowExW), E(PeekMessageW), E(PeekMessageA), E(GetMessageA), E(TranslateMessage),
     E(DispatchMessageW), E(PostMessageA), E(SendMessageA), E(PostQuitMessage), E(DefWindowProcW), E(SetTimer),
     E(KillTimer), E(ShowWindow), E(UpdateWindow), E(SetWindowPos), E(MoveWindow), E(SetWindowTextW), E(SetFocus),
     E(SetActiveWindow), E(GetActiveWindow), E(IsIconic), E(IsZoomed), E(IsWindowVisible), E(GetAncestor),

@@ -2003,6 +2003,11 @@ ImportRegistrar g_kernel32(kKernel32);
 
 }  // namespace
 
+int FileDescriptor(uint32_t handle) {
+    KObject* o = HandleObject(handle);
+    return o && o->type == KType::File ? static_cast<File*>(o)->fd : -1;
+}
+
 // SetEvent for host code (dsound.cpp position notifications): signals an event handle from any host thread.
 void SignalEventHandle(uint32_t handle) {
     auto* e = static_cast<Event*>(HandleObject(handle));

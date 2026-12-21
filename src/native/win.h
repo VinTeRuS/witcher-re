@@ -54,6 +54,11 @@ uint32_t GetLastError();
 // Windows path (relative to the guest current directory, or absolute with a drive) -> host path. Components are
 // matched case-insensitively against existing files, as on Windows.
 std::string HostPath(const char* win_path);
+std::string FullGuestPath(const char* win_path);  // absolute, "C:\\..." with "." and ".." resolved
+int FileDescriptor(uint32_t handle);  // host fd of a file handle, -1 otherwise (kernel32.cpp)
+// Known folders (stubs.cpp): guest path of CSIDL (null: unknown); MakeDirs creates a host path with its parents.
+const char* ShellFolder(uint32_t csidl);
+void MakeDirs(const std::string& host);
 // The guest current directory, "C:\Game" style; the game directory is C:\Game.
 std::string GuestCurrentDir();
 void SetGuestCurrentDir(const std::string& dir);

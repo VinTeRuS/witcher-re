@@ -73,6 +73,14 @@ struct ImportDef {
     const char* name;   // export name, or "#<ordinal>"
     ImportFn fn;
 };
+// An imported variable: the IAT slot gets the address `address()` returns instead of a thunk.
+using DataFn = uint32_t (*)();
+struct DataImportDef {
+    const char* dll;
+    const char* name;
+    DataFn address;
+};
+void RegisterDataImports(const DataImportDef* defs, size_t count);
 // Guest address that dispatches to the handler for dll!name (unimplemented ones log and abort when called).
 uint32_t ImportThunk(const char* dll, const char* name);
 // True and runs the handler when `target` is an import thunk.

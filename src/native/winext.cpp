@@ -708,7 +708,7 @@ const ImportDef kWinExt[] = {
     G(SelectObject), G(GetStockObject), G(MoveToEx),
     {"ole32.dll", "CoInitialize", f_CoInitialize}, {"ole32.dll", "CoUninitialize", f_CoUninitialize},
     {"ole32.dll", "CoCreateInstance", f_CoCreateInstance}, {"winmm.dll", "timeGetTime", f_timeGetTime},
-    {"dsound.dll", "#2", f_DirectSoundEnumerateA}, {"dsound.dll", "#7", f_DirectSoundCaptureEnumerateA},
+    {"dsound.dll", "#2", f_DirectSoundEnumerateA}, {"dsound.dll", "DirectSoundEnumerateA", f_DirectSoundEnumerateA}, {"dsound.dll", "#7", f_DirectSoundCaptureEnumerateA},
     {"dsound.dll", "#12", f_DirectSoundCaptureCreate8},
     W(WSAStartup), W(WSACleanup), W(WSAGetLastError), W(socket), W(closesocket), W(bind), W(connect), W(listen),
     W(accept), W(send), W(recv), W(sendto), W(recvfrom), W(ioctlsocket), W(setsockopt), W(getsockopt),

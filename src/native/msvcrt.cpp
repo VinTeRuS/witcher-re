@@ -16,13 +16,27 @@
 #include <string>
 #include <vector>
 
-#include "win.h"
+#include "crt.h"
+#include "crt80_pure.h"
 
 namespace native {
 
 // ---------------- guest printf/scanf ----------------
 // Formats `fmt` with arguments starting at guest address `args` (each int/pointer 4 bytes, double/__int64 8).
-std::string GuestFormat(const char* fmt, uint32_t args) {
+static void AppendUtf8(std::string& out, uint32_t ch) {
+    if (ch < 0x80) {
+        out += char(ch);
+    } else if (ch < 0x800) {
+        out += char(0xc0 | ch >> 6);
+        out += char(0x80 | (ch & 0x3f));
+    } else {
+        out += char(0xe0 | ch >> 12);
+        out += char(0x80 | ((ch >> 6) & 0x3f));
+        out += char(0x80 | (ch & 0x3f));
+    }
+}
+
+static std::string Format(const char* fmt, uint32_t args, bool wfmt) {
     std::string out;
     char buf[512];
     for (const char* p = fmt; *p;) {
@@ -54,12 +68,12 @@ std::string GuestFormat(const char* fmt, uint32_t args) {
             while (isdigit((unsigned char)*p)) spec += *p++;
         }
         int size = 4;  // argument size: 4, 8, or 2 (h)
-        bool wide = false;
+        bool wide = false, narrow = false;
         if (p[0] == 'I' && p[1] == '6' && p[2] == '4') { size = 8; p += 3; }
         else if (p[0] == 'I' && p[1] == '3' && p[2] == '2') { p += 3; }
         else if (p[0] == 'l' && p[1] == 'l') { size = 8; p += 2; }
         else if (*p == 'l') { wide = true; ++p; }
-        else if (*p == 'h') { ++p; }
+        else if (*p == 'h') { narrow = true; ++p; }
         else if (*p == 'L') { ++p; }
         else if (*p == 'w') { wide = true; ++p; }
         char conv = *p ? *p++ : 0;
@@ -79,6 +93,12 @@ std::string GuestFormat(const char* fmt, uint32_t args) {
                 out += buf;
                 break;
             case 'c': case 'C':
+                if (wfmt) {
+                    bool w = wide || (!narrow && conv == 'c');
+                    AppendUtf8(out, R32(args) & (w ? 0xffff : 0xff));
+                    args += 4;
+                    break;
+                }
                 spec += 'c';
                 snprintf(buf, sizeof(buf), spec.c_str(), int(R32(args) & 0xff));
                 args += 4;
@@ -99,6 +119,29 @@ std::string GuestFormat(const char* fmt, uint32_t args) {
                 uint32_t s = R32(args);
                 args += 4;
                 std::string v;
+                if (wfmt) {
+                    // Width and precision count UTF-16 units; narrow strings are zero-extended (C locale).
+                    bool w = wide || (!narrow && conv == 's');
+                    size_t dot = spec.find('.');
+                    size_t prec = dot == std::string::npos ? SIZE_MAX : size_t(atoi(spec.c_str() + dot + 1));
+                    bool left = spec.find('-') != std::string::npos;
+                    size_t at = spec.find_first_of("123456789");
+                    size_t width = at != std::string::npos && at < dot ? size_t(atoi(spec.c_str() + at)) : 0;
+                    std::vector<uint32_t> u;
+                    if (!s)
+                        for (const char* n = "(null)"; *n; ++n) u.push_back(uint32_t(*n));
+                    else
+                        for (uint32_t k = 0; u.size() < prec; ++k) {
+                            uint32_t ch = w ? R16(s + 2 * k) : R8(s + k);
+                            if (!ch) break;
+                            u.push_back(ch);
+                        }
+                    std::string pad(width > u.size() ? width - u.size() : 0, ' ');
+                    if (!left) out += pad;
+                    for (uint32_t ch : u) AppendUtf8(out, ch);
+                    if (left) out += pad;
+                    break;
+                }
                 if (!s) v = "(null)";
                 else if (wide || conv == 'S')
                     for (uint32_t k = 0; R16(s + 2 * k); ++k) v += char(R16(s + 2 * k));
@@ -121,23 +164,38 @@ std::string GuestFormat(const char* fmt, uint32_t args) {
     return out;
 }
 
-namespace {
+std::string GuestFormat(const char* fmt, uint32_t args) { return Format(fmt, args, false); }
+std::string GuestFormatWide(const char* fmt, uint32_t args) { return Format(fmt, args, true); }
 
 // Scans `str` per `fmt`, storing through guest pointers starting at guest address `args`. `secure` (the _s
 // variants) passes a buffer size after each %s/%c/%[ pointer.
-int GuestScan(const char* str, const char* fmt, uint32_t args, bool secure) {
+int GuestScan(const char* str, FILE* f, const char* fmt, uint32_t args, bool secure) {
     int assigned = 0;
     const char* s = str;
     for (const char* p = fmt; *p;) {
         if (isspace((unsigned char)*p)) {
-            while (isspace((unsigned char)*s)) ++s;
+            if (f) {
+                int ch;
+                while ((ch = getc(f)) != EOF && isspace(ch)) {}
+                if (ch != EOF) ungetc(ch, f);
+            } else {
+                while (isspace((unsigned char)*s)) ++s;
+            }
             ++p;
             continue;
         }
         if (*p != '%' || p[1] == '%') {
             if (*p == '%') ++p;
-            if (*s != *p) break;
-            ++s;
+            if (f) {
+                int ch = getc(f);
+                if (ch != (unsigned char)*p) {
+                    if (ch != EOF) ungetc(ch, f);
+                    break;
+                }
+            } else {
+                if (*s != *p) break;
+                ++s;
+            }
             ++p;
             continue;
         }
@@ -170,50 +228,76 @@ int GuestScan(const char* str, const char* fmt, uint32_t args, bool secure) {
         int consumed = -1, r;
         std::string one = spec + "%n";
         if (suppress) {
-            r = sscanf(s, one.c_str(), &consumed);
+            r = f ? fscanf(f, one.c_str(), &consumed) : sscanf(s, one.c_str(), &consumed);
         } else {
             void* target = Ptr<void>(R32(args));
             args += 4;
             if (secure && strchr("sc[", conv)) args += 4;
             if (conv == 'p') {
                 unsigned v;
-                r = sscanf(s, (spec.substr(0, spec.size() - 1) + "x%n").c_str(), &v, &consumed);
+                std::string hex = spec.substr(0, spec.size() - 1) + "x%n";
+                r = f ? fscanf(f, hex.c_str(), &v, &consumed) : sscanf(s, hex.c_str(), &v, &consumed);
                 if (r == 1) *static_cast<uint32_t*>(target) = v;
             } else {
-                r = sscanf(s, one.c_str(), target, &consumed);
+                r = f ? fscanf(f, one.c_str(), target, &consumed) : sscanf(s, one.c_str(), target, &consumed);
             }
             if (r == 1) ++assigned;
         }
         if (consumed < 0) break;
-        s += consumed;
+        if (!f) s += consumed;
     }
-    return assigned ? assigned : (*str ? 0 : -1);
+    if (assigned) return assigned;
+    return (f ? feof(f) != 0 : !*str) ? -1 : 0;
 }
 
+namespace {
+
 // ---------------- FILE ----------------
-// Guest FILE objects are 32-byte blocks; the host FILE* is kept in a side table. __iob_func's array covers
-// stdin/stdout/stderr.
+// Guest FILE objects are 32-byte blocks (_ptr, _cnt, _base, _flag, _file, ...); the host FILE* is kept in a side
+// table. _iob[20] covers stdin/stdout/stderr.
 std::mutex g_files_mutex;
 std::map<uint32_t, FILE*> g_files;
 uint32_t g_iob = 0;
+constexpr uint32_t kFileBinary = 0x10000000u;  // private _flag bit: opened with "b"
 
-uint32_t Iob() {
+}  // namespace
+
+uint32_t CrtIob() {
     std::lock_guard<std::mutex> lock(g_files_mutex);
     if (!g_iob) {
-        g_iob = HeapAlloc(3 * 32);
-        memset(Ptr<void>(g_iob), 0, 96);
+        g_iob = HeapAlloc(20 * 32);
+        memset(Ptr<void>(g_iob), 0, 20 * 32);
         g_files[g_iob] = stdin;
         g_files[g_iob + 32] = stdout;
         g_files[g_iob + 64] = stderr;
+        for (uint32_t i = 0; i < 3; ++i) W32(g_iob + 32 * i + 16, i);
     }
     return g_iob;
 }
 
 FILE* HostFile(uint32_t f) {
-    Iob();
+    CrtIob();
     std::lock_guard<std::mutex> lock(g_files_mutex);
     auto it = g_files.find(f);
     return it == g_files.end() ? nullptr : it->second;
+}
+
+uint32_t NewGuestFile(FILE* f, bool binary) {
+    uint32_t g = HeapAlloc(32);
+    memset(Ptr<void>(g), 0, 32);
+    W32(g + 12, binary ? kFileBinary : 0);
+    W32(g + 16, uint32_t(fileno(f)));
+    std::lock_guard<std::mutex> lock(g_files_mutex);
+    g_files[g] = f;
+    return g;
+}
+
+bool GuestFileBinary(uint32_t f) { return (R32(f + 12) & kFileBinary) != 0; }
+
+void RemapGuestFile(uint32_t guest, FILE* f) {
+    std::lock_guard<std::mutex> lock(g_files_mutex);
+    if (f) g_files[guest] = f;
+    else g_files.erase(guest);
 }
 
 uint32_t OpenGuestFile(const char* name, const char* mode) {
@@ -222,13 +306,14 @@ uint32_t OpenGuestFile(const char* name, const char* mode) {
         if (strchr("rwab+", *p)) m += *p;
     std::string host = HostPath(name);
     FILE* f = fopen(host.c_str(), m.c_str());
-    if (!f) return 0;
-    uint32_t g = HeapAlloc(32);
-    memset(Ptr<void>(g), 0, 32);
-    std::lock_guard<std::mutex> lock(g_files_mutex);
-    g_files[g] = f;
-    return g;
+    if (!f) {
+        Errno() = errno;
+        return 0;
+    }
+    return NewGuestFile(f, m.find('b') != std::string::npos);
 }
+
+namespace {
 
 // ---------------- misc state ----------------
 thread_local uint32_t tl_errno_addr = 0;
@@ -238,10 +323,15 @@ std::vector<uint32_t> g_onexit;
 uint32_t g_tm = 0, g_lconv = 0;
 thread_local uint32_t tl_strtok = 0;
 
-int32_t& Errno() {
+}  // namespace
+
+uint32_t ErrnoAddr() {
     if (!tl_errno_addr) tl_errno_addr = HeapAlloc(4);
-    return *Ptr<int32_t>(tl_errno_addr);
+    return tl_errno_addr;
 }
+int32_t& Errno() { return *Ptr<int32_t>(ErrnoAddr()); }
+
+namespace {
 
 // x87 stack access for the _CI* functions (arguments and result on the FPU stack).
 double St(Ctx* c, int i) { return c->st[(c->st_top + i) & 7]; }
@@ -256,6 +346,8 @@ void CiBinary(Ctx* c, double (*f)(double, double)) {
     c->ret_target = Pop32(c);
 }
 
+}  // namespace
+
 uint32_t WriteTm(const struct tm& t) {
     if (!g_tm) g_tm = HeapAlloc(36);
     int32_t v[9] = {t.tm_sec, t.tm_min, t.tm_hour, t.tm_mday, t.tm_mon, t.tm_year, t.tm_wday, t.tm_yday, t.tm_isdst};
@@ -263,10 +355,7 @@ uint32_t WriteTm(const struct tm& t) {
     return g_tm;
 }
 
-thread_local uint32_t tl_qsort_cmp = 0;
-int QsortThunk(const void* a, const void* b) {
-    return int32_t(GuestCall(tl_qsort_cmp, {Addr(a), Addr(b)}));
-}
+namespace {
 
 #define C(name) void m_##name(Ctx* c)
 
@@ -446,7 +535,7 @@ C(swscanf) {
     std::string s, f;
     for (uint32_t p = Arg(c, 0); R16(p); p += 2) s += char(R16(p));
     for (uint32_t p = Arg(c, 1); R16(p); p += 2) f += char(R16(p));
-    Return(c, uint32_t(GuestScan(s.c_str(), f.c_str(), c->esp + 12, false)));
+    Return(c, uint32_t(GuestScan(s.c_str(), nullptr, f.c_str(), c->esp + 12, false)));
 }
 
 // conversions
@@ -524,8 +613,8 @@ C(_vsnprintf_s) {
     PutFormatted(Arg(c, 0), Arg(c, 1), s, true);
     Return(c, s.size() < Arg(c, 1) ? uint32_t(s.size()) : 0xffffffffu);
 }
-C(sscanf) { Return(c, uint32_t(GuestScan(Str(Arg(c, 0)), Str(Arg(c, 1)), c->esp + 12, false))); }
-C(sscanf_s) { Return(c, uint32_t(GuestScan(Str(Arg(c, 0)), Str(Arg(c, 1)), c->esp + 12, true))); }
+C(sscanf) { Return(c, uint32_t(GuestScan(Str(Arg(c, 0)), nullptr, Str(Arg(c, 1)), c->esp + 12, false))); }
+C(sscanf_s) { Return(c, uint32_t(GuestScan(Str(Arg(c, 0)), nullptr, Str(Arg(c, 1)), c->esp + 12, true))); }
 C(fprintf) {
     std::string s = GuestFormat(Str(Arg(c, 1)), c->esp + 12);
     FILE* f = HostFile(Arg(c, 0));
@@ -535,7 +624,7 @@ C(fprintf) {
 C(_set_printf_count_output) { Return(c, 1); }
 
 // FILE
-C(__iob_func) { Return(c, Iob()); }
+C(__iob_func) { Return(c, CrtIob()); }
 C(fopen) { Return(c, OpenGuestFile(Str(Arg(c, 0)), Str(Arg(c, 1)))); }
 C(fopen_s) {
     uint32_t f = OpenGuestFile(Str(Arg(c, 1)), Str(Arg(c, 2)));
@@ -603,14 +692,15 @@ C(fputc) {
     FILE* f = HostFile(Arg(c, 1));
     Return(c, f ? uint32_t(fputc(int(Arg(c, 0)), f)) : 0xffffffffu);
 }
-C(_stat64) {
+}  // namespace
+
+void StatTo64(Ctx* c, const std::string& guest_path, uint32_t b) {
     struct stat st;
-    if (stat(HostPath(Str(Arg(c, 0))).c_str(), &st) != 0) {
+    if (stat(HostPath(guest_path.c_str()).c_str(), &st) != 0) {
         Errno() = 2;
         Return(c, 0xffffffffu);
         return;
     }
-    uint32_t b = Arg(c, 1);
     memset(Ptr<void>(b), 0, 56);
     uint16_t mode = (S_ISDIR(st.st_mode) ? 0x4000 : 0x8000) | 0x100 | ((st.st_mode & S_IWUSR) ? 0x80 : 0);
     W16(b + 6, mode);
@@ -621,6 +711,9 @@ C(_stat64) {
     W64(b + 48, uint64_t(st.st_ctime));
     Return(c, 0);
 }
+
+namespace {
+C(_stat64) { StatTo64(c, Str(Arg(c, 0)), Arg(c, 1)); }
 
 // memory
 C(malloc) { Return(c, HeapAlloc(Arg(c, 0))); }
@@ -668,10 +761,9 @@ C(srand) {
     Return(c, 0);
 }
 C(qsort) {
-    uint32_t saved = tl_qsort_cmp;
-    tl_qsort_cmp = Arg(c, 3);
-    qsort(Ptr<void>(Arg(c, 0)), Arg(c, 1), Arg(c, 2), QsortThunk);
-    tl_qsort_cmp = saved;
+    uint32_t cmp = Arg(c, 3);
+    crt::Sort(Ptr<uint8_t>(Arg(c, 0)), Arg(c, 1), Arg(c, 2),
+              [cmp](const uint8_t* a, const uint8_t* b) { return int32_t(GuestCall(cmp, {Addr(a), Addr(b)})); });
     Return(c, 0);
 }
 
@@ -739,10 +831,7 @@ C(_encoded_null) { Return(c, 0); }
 C(_crt_debugger_hook) { Return(c, 0); }
 C(__clean_type_info_names_internal) { Return(c, 0); }
 C(_set_purecall_handler) { Return(c, 0); }
-C(_errno) {
-    Errno();
-    Return(c, tl_errno_addr);
-}
+C(_errno) { Return(c, ErrnoAddr()); }
 C(_controlfp_s) {
     // Precision and rounding go to the guest x87 control word, which the recompiled x87 code honours.
     uint32_t cur = Arg(c, 0), value = Arg(c, 1), mask = Arg(c, 2);
@@ -1064,6 +1153,8 @@ C(_time32) {
     if (Arg(c, 0)) W32(Arg(c, 0), t);
     Return(c, t);
 }
+}  // namespace
+
 struct tm ReadTm(uint32_t a) {
     struct tm t {};
     t.tm_sec = int(R32(a)); t.tm_min = int(R32(a + 4)); t.tm_hour = int(R32(a + 8)); t.tm_mday = int(R32(a + 12));
@@ -1071,6 +1162,8 @@ struct tm ReadTm(uint32_t a) {
     t.tm_yday = int(R32(a + 28)); t.tm_isdst = int(R32(a + 32));
     return t;
 }
+
+namespace {
 C(_mktime64) {
     struct tm t = ReadTm(Arg(c, 0));
     uint64_t v = uint64_t(int64_t(mktime(&t)));

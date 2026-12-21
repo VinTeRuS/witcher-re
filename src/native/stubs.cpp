@@ -13,17 +13,9 @@ namespace native {
 uint32_t NewDirectInput8();  // dinput.cpp
 void ClientSize(int* w, int* h);  // user32.cpp
 
-
-namespace {
-
-// ---- winmm (timeGetTime: misc.cpp) ----
-void w_timeBeginPeriod(Ctx* c) { Return(c, 0, 1); }  // TIMERR_NOERROR
-void w_timeEndPeriod(Ctx* c) { Return(c, 0, 1); }
-
 // ---- shell32: known folders under C:\Users\Player (native_c next to the game, kernel32.cpp HostRootFor), apart
 // from the Windows install's own saves ----
-void sh_SHGetFolderPathW(Ctx* c) {
-    uint32_t csidl = Arg(c, 1) & 0xff, out = Arg(c, 4);
+const char* ShellFolder(uint32_t csidl) {
     const char* path = nullptr;
     switch (csidl) {
         case 0x05: path = "C:\\Users\\Player\\Documents"; break;              // CSIDL_PERSONAL
@@ -36,16 +28,32 @@ void sh_SHGetFolderPathW(Ctx* c) {
         case 0x0d: path = "C:\\Users\\Player\\Music"; break;                  // CSIDL_MYMUSIC
         case 0x0e: path = "C:\\Users\\Player\\Videos"; break;                 // CSIDL_MYVIDEO
     }
+    return path;
+}
+
+void MakeDirs(const std::string& host) {
+    for (size_t i = 1; i <= host.size(); ++i) {
+        if (i == host.size() || host[i] == '/') mkdir(host.substr(0, i).c_str(), 0755);
+    }
+}
+
+namespace {
+
+
+// ---- winmm (timeGetTime: misc.cpp) ----
+void w_timeBeginPeriod(Ctx* c) { Return(c, 0, 1); }  // TIMERR_NOERROR
+void w_timeEndPeriod(Ctx* c) { Return(c, 0, 1); }
+
+void sh_SHGetFolderPathW(Ctx* c) {
+    uint32_t csidl = Arg(c, 1) & 0xff, out = Arg(c, 4);
+    const char* path = ShellFolder(csidl);
     if (!path) {
         Log("SHGetFolderPathW(csidl %02x): unknown folder", csidl);
         Return(c, 0x80004005u, 5);
         return;
     }
     // Create it (and its parents) on the host so the game finds it as on a fresh Windows profile.
-    std::string host = HostPath(path);
-    for (size_t i = 1; i <= host.size(); ++i) {
-        if (i == host.size() || host[i] == '/') mkdir(host.substr(0, i).c_str(), 0755);
-    }
+    MakeDirs(HostPath(path));
     PutWideString(out, 260, path);
     Return(c, 0, 5);
 }

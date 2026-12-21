@@ -45,9 +45,16 @@ void Seed() {
     done = true;
     auto sz = [](const char* s) { return Value{1, std::string(s) + '\0'}; };
     auto dw = [](uint32_t v) { return Value{4, std::string(reinterpret_cast<const char*>(&v), 4)}; };
-    // Nothing seeded: no registry keys of The Witcher are known to be read yet.
-    (void)sz;
-    (void)dw;
+    // What the GOG installer writes (32-bit view). Languages are the game's ids; 3 is the reference install's.
+    const std::string text = Setting("text_language", "3"), voice = Setting("voice_language", "3");
+    auto& game = g_keys["hklm\\software\\cd projekt red\\the witcher"];
+    game["installfolder"] = sz("C:\\Game\\");
+    game["language"] = sz(text.c_str());
+    game["regionversion"] = sz("WE");
+    game["isdjinniinstalled"] = dw(1);
+    auto& user = g_keys["hkcu\\software\\cd projekt red\\witcher\\settings"];
+    user["textlanguage"] = sz(text.c_str());
+    user["voicelanguage"] = sz(voice.c_str());
 }
 
 uint32_t OpenPath(uint32_t parent, const std::string& sub, bool create) {

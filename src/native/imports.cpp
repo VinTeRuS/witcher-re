@@ -1,7 +1,7 @@
 // Import thunks: each imported dll!name gets a 16-byte slot at g_thunk_base + 16*index (an arena block: a fixed
 // address may be taken on Android, where ART maps its heap below 4 GiB). Generated code calls through
 // the IAT with RecompDispatch(target), and target falls in this range. Data imports (MSVCR80 _HUGE, _adjust_fdiv)
-// keep their value in the slot itself.
+// keep their value in the slot itself (_HUGE) or in storage of their own (RegisterDataImports).
 #include <sys/mman.h>
 
 #include <unistd.h>
@@ -44,6 +44,11 @@ std::vector<Slot>& Slots() {
 }
 
 std::string Key(const char* dll, const char* name) { return std::string(dll) + "!" + name; }
+
+std::map<std::string, DataFn>& DataImports() {
+    static std::map<std::string, DataFn> data;
+    return data;
+}
 
 // Setting import_profile: every thread logs, every 10 s, where its wall time went - the imports (WinAPI, D3D9
 // methods) it spent the most time in, inclusive of nested calls, and the rest (guest code). Finds the waits that
@@ -105,7 +110,13 @@ void RegisterImports(const ImportDef* defs, size_t count) {
     }
 }
 
+void RegisterDataImports(const DataImportDef* defs, size_t count) {
+    for (size_t i = 0; i < count; ++i) DataImports()[Key(defs[i].dll, defs[i].name)] = defs[i].address;
+}
+
 uint32_t ImportThunk(const char* dll, const char* name) {
+    auto data = DataImports().find(Key(dll, name));
+    if (data != DataImports().end()) return data->second();
     if (!g_thunk_base) {
         g_thunk_base = PageAlloc(kThunkSize);
         if (!g_thunk_base) Fatal("cannot allocate the import thunk area");
@@ -120,9 +131,6 @@ uint32_t ImportThunk(const char* dll, const char* name) {
     uint32_t addr = g_thunk_base + kSlot * uint32_t(slots.size() - 1);
     if (strcmp(name, "_HUGE") == 0) {
         WF64(addr, HUGE_VAL);
-    }
-    if (strcmp(name, "_acmdln") == 0) {  // char* _acmdln: the command line the CRT parses
-        W32(addr, GuestStrdup("\"C:\\Game\\System\\witcher.exe\""));
     }
     return addr;
 }
@@ -142,7 +150,9 @@ uint32_t DetourImport(uint32_t target, uint32_t detour) {
     return g_thunk_base + kSlot * uint32_t(slots.size() - 1);
 }
 
-bool HasImport(const char* dll, const char* name) { return Handlers().count(Key(dll, name)) != 0; }
+bool HasImport(const char* dll, const char* name) {
+    return Handlers().count(Key(dll, name)) != 0 || DataImports().count(Key(dll, name)) != 0;
+}
 
 bool InImportArea(uint32_t target) { return g_thunk_base && target >= g_thunk_base && target < g_thunk_base + kThunkSize; }
 

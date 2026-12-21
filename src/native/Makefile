@@ -81,7 +81,7 @@ endif
 
 SRCS := main.cpp memory.cpp loader.cpp imports.cpp runtime.cpp thread.cpp kernel32.cpp msvcrt.cpp user32.cpp \
         advapi32.cpp misc.cpp d3d9.cpp input.cpp dinput.cpp gamepad.cpp config.cpp watchdog.cpp vulkan_driver.cpp \
-        perf_hint.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp debug.cpp
+        perf_hint.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp
 EXTRA_IMAGES := d3dx9_35 msvcp80 commonlibs mss32 binkw32
 GEN := $(wildcard $(RECOMP_DIR)/*.c)
 GENX := $(foreach i,$(EXTRA_IMAGES),$(wildcard ../../build/recomp/$(i)/*.c))
@@ -97,7 +97,7 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 $(OUT)/$(BINARY): $(OBJS)
 	$(CXX) -o $@ $^ $(LDFLAGS)
 
-$(OUT)/%.o: %.cpp guest.h win.h turnip_load.h $(RUNTIME)/runtime.h d3d9_gen.inc
+$(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h turnip_load.h $(RUNTIME)/runtime.h d3d9_gen.inc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
