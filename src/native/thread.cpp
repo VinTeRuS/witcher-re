@@ -8,7 +8,7 @@
 #include <mutex>
 #include <vector>
 
-#include "guest.h"
+#include "win.h"
 
 namespace native {
 
@@ -168,6 +168,8 @@ extern "C" void NativeFiberMain(void* fiber) {
     GuestThread* t = CurrentThread();
     t->stack_hi = f->stack_hi;  // GuestCall starts from the fiber's own guest stack
     tl_ctx = nullptr;
+    tl_eh_state = nullptr;
+    W32(t->teb + kTebExceptionList, 0xffffffffu);
     GuestCall(f->start, {f->param});
     Fatal("fiber %08x returned from its start routine", f->handle);
 }
@@ -207,12 +209,16 @@ void FiberSwitch(uint32_t handle) {
     if (from == to) return;
     // Per-fiber host state that lives in thread-locals: the active Ctx and the guest stack top.
     Ctx* saved_ctx = tl_ctx;
+    EhState* saved_eh = tl_eh_state;
+    uint32_t saved_chain = R32(t->teb + kTebExceptionList);
     uint32_t saved_stack_hi = t->stack_hi;
     SetCurrentFiber(t, to);
     native_fiber_switch(&from->sp, to->sp);
     // Resumed.
     SetCurrentFiber(t, from);
     tl_ctx = saved_ctx;
+    tl_eh_state = saved_eh;
+    W32(t->teb + kTebExceptionList, saved_chain);
     t->stack_hi = saved_stack_hi;
 }
 

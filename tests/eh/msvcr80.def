@@ -1,0 +1,18 @@
+LIBRARY MSVCR80.dll
+EXPORTS
+_CxxThrowException@8
+__CxxFrameHandler3
+_except_handler3
+__uncaught_exception
+printf
+qsort
+_except_handler4_common
+fopen
+fclose
+fread
+fgets
+fputs
+ftell
+fseek
+strcpy_s
+strcmp

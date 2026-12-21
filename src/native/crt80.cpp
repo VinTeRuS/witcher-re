@@ -18,6 +18,7 @@
 
 #include "crt.h"
 #include "crt80_pure.h"
+#include "crt_text.h"
 
 namespace native {
 namespace {
@@ -189,8 +190,6 @@ C(bad_cast_ctor) {
 }
 C(bad_cast_copy) { CopyException(c, ExceptionVtables().bad_cast); }
 C(type_info_destroy) { Return(c, 0); }
-// No throw ever unwinds (_CxxThrowException is fatal), so no exception is ever in flight.
-C(__uncaught_exception) { Return(c, 0); }
 C(_wassert) {
     Fatal("assertion failed: %s (%s:%u)", WideToUtf8(Arg(c, 0)).c_str(), WideToUtf8(Arg(c, 1)).c_str(), Arg(c, 2));
 }
@@ -660,7 +659,14 @@ C(_findclose) {
     Return(c, kFail);
 }
 
-// ---------------- file descriptors (guest fd = host fd; no CRLF translation) ----------------
+// ---------------- file descriptors (guest fd = host fd) ----------------
+std::mutex g_text_mutex;
+std::map<int, crt::TextStream> g_text_fds;  // descriptors opened in text mode
+crt::TextStream* TextFd(int fd) {
+    std::lock_guard<std::mutex> lock(g_text_mutex);
+    auto it = g_text_fds.find(fd);
+    return it == g_text_fds.end() ? nullptr : &it->second;
+}
 void Open(Ctx* c, const std::string& host) {
     uint32_t o = Arg(c, 1);
     int flags = (o & 3) == 1 ? O_WRONLY : (o & 3) == 2 ? O_RDWR : O_RDONLY;
@@ -668,17 +674,39 @@ void Open(Ctx* c, const std::string& host) {
     if (o & 0x100) flags |= O_CREAT;
     if (o & 0x200) flags |= O_TRUNC;
     if (o & 0x400) flags |= O_EXCL;
-    ReturnResult(c, open(host.c_str(), flags, (Arg(c, 2) & 0x80) ? 0644 : 0444));
+    int fd = open(host.c_str(), flags, (Arg(c, 2) & 0x80) ? 0644 : 0444);
+    // _O_BINARY 0x8000, _O_TEXT 0x4000, else _fmode
+    if (fd >= 0 && !(o & 0x8000) && ((o & 0x4000) || !(R32(FmodeAddr()) & 0x8000))) {
+        std::lock_guard<std::mutex> lock(g_text_mutex);
+        g_text_fds.insert_or_assign(fd, crt::TextStream(fd));
+    }
+    ReturnResult(c, fd);
 }
 C(_wopen) { Open(c, Host(Arg(c, 0))); }
 // The standard descriptors stay open: they are the host's own.
-C(_close) { ReturnResult(c, int(Arg(c, 0)) < 3 ? 0 : close(int(Arg(c, 0)))); }
-C(_read) { ReturnResult(c, read(int(Arg(c, 0)), Ptr<void>(Arg(c, 1)), Arg(c, 2))); }
-C(_write) { ReturnResult(c, write(int(Arg(c, 0)), Ptr<void>(Arg(c, 1)), Arg(c, 2))); }
+C(_close) {
+    int fd = int(Arg(c, 0));
+    {
+        std::lock_guard<std::mutex> lock(g_text_mutex);
+        g_text_fds.erase(fd);
+    }
+    ReturnResult(c, fd < 3 ? 0 : close(fd));
+}
+C(_read) {
+    int fd = int(Arg(c, 0));
+    crt::TextStream* t = TextFd(fd);
+    ReturnResult(c, t ? t->Read(Str(Arg(c, 1)), Arg(c, 2)) : long(read(fd, Ptr<void>(Arg(c, 1)), Arg(c, 2))));
+}
+C(_write) {
+    int fd = int(Arg(c, 0));
+    crt::TextStream* t = TextFd(fd);
+    ReturnResult(c, t ? t->Write(Str(Arg(c, 1)), Arg(c, 2)) : long(write(fd, Ptr<void>(Arg(c, 1)), Arg(c, 2))));
+}
 C(_commit) { ReturnResult(c, fsync(int(Arg(c, 0)))); }
 C(_isatty) { Return(c, isatty(int(Arg(c, 0))) ? 0x40 : 0); }
 void Seek(Ctx* c, int64_t off, int whence) {
-    off_t r = lseek(int(Arg(c, 0)), off_t(off), whence);
+    crt::TextStream* t = TextFd(int(Arg(c, 0)));
+    off_t r = t ? t->Seek(off_t(off), whence) : lseek(int(Arg(c, 0)), off_t(off), whence);
     if (r < 0) Errno() = errno;
     Return64(c, uint64_t(int64_t(r)));
 }
@@ -697,20 +725,14 @@ C(_wfopen_s) {
     W32(Arg(c, 0), f);
     Return(c, f ? 0 : uint32_t(Errno()));
 }
-C(_fdopen) {
-    std::string mode = Str(Arg(c, 1)), m;
-    for (char ch : mode)
-        if (strchr("rwab+", ch)) m += ch;
-    FILE* f = fdopen(int(Arg(c, 0)), m.c_str());
-    if (!f) Errno() = errno;
-    Return(c, f ? NewGuestFile(f, m.find('b') != std::string::npos) : 0);
-}
+C(_fdopen) { Return(c, WrapGuestFile(int(Arg(c, 0)), Str(Arg(c, 1)))); }
 C(freopen) {
     uint32_t guest = Arg(c, 2);
     FILE* old = HostFile(guest);
+    if (!old) return Return(c, 0);
     uint32_t tmp = OpenGuestFile(Str(Arg(c, 0)), Str(Arg(c, 1)));
     // The host's own standard streams carry the host log: only the guest entry is redirected.
-    if (old && old != stdin && old != stdout && old != stderr) fclose(old);
+    if (old != stdin && old != stdout && old != stderr) fclose(old);
     if (!tmp) {
         RemapGuestFile(guest, nullptr);
         return Return(c, 0);
@@ -719,19 +741,22 @@ C(freopen) {
     memcpy(Ptr<void>(guest), Ptr<void>(tmp), 32);
     RemapGuestFile(tmp, nullptr);
     RemapGuestFile(guest, f);
-    HeapFree(tmp);
     Return(c, guest);
 }
-C(_fileno) {
-    FILE* f = HostFile(Arg(c, 0));
-    if (!f) Errno() = crt::kEINVAL;
-    Return(c, f ? uint32_t(fileno(f)) : kFail);
+C(_fileno) {  // text streams have no host descriptor of their own: the guest FILE keeps it
+    if (!HostFile(Arg(c, 0))) {
+        Errno() = crt::kEINVAL;
+        return Return(c, kFail);
+    }
+    Return(c, R32(Arg(c, 0) + 16));
 }
 C(setvbuf) {  // (FILE*, buf, mode, size): the guest buffer is not used
     FILE* f = HostFile(Arg(c, 0));
     uint32_t mode = Arg(c, 2), size = Arg(c, 3);
     int host = mode == 0 ? _IOFBF : mode == 0x40 ? _IOLBF : mode == 4 ? _IONBF : -1;
-    Return(c, f && host >= 0 && setvbuf(f, nullptr, host, size) == 0 ? 0 : kFail);
+    // Text streams stay unbuffered on the host side (ftell).
+    bool text = f && f != stdin && f != stdout && f != stderr && !GuestFileBinary(Arg(c, 0));
+    Return(c, f && host >= 0 && (text || setvbuf(f, nullptr, host, size) == 0) ? 0 : kFail);
 }
 C(fread_s) {  // (buf, bufsize, elem, count, FILE*)
     uint32_t buf = Arg(c, 0), bufsize = Arg(c, 1), elem = Arg(c, 2);
@@ -862,7 +887,7 @@ C(_spawnlp) {
 
 #define E(name) {"msvcr90.dll", #name, m_##name}
 const ImportDef kCrt80[] = {
-    E(__uncaught_exception), E(_wassert), E(_invalid_parameter_noinfo), E(_calloc_crt), E(_realloc_crt), E(_msize),
+    E(_wassert), E(_invalid_parameter_noinfo), E(_calloc_crt), E(_realloc_crt), E(_msize),
     E(_get_heap_handle), E(strlen), E(memcmp), E(_mbscmp), E(_mbsnbcpy), E(strncat_s), E(strtok_s), E(_isctype),
     E(isleadbyte), E(_itoa), E(_ui64toa_s), E(_strtoi64), E(mbstowcs), E(mbstowcs_s), E(wcstombs_s), E(wctomb),
     E(bsearch), E(qsort_s), E(ldiv), E(_CItan), E(_CIatan), E(_CIatan2), E(_ftol), E(atan2), E(cos), E(exp), E(log),

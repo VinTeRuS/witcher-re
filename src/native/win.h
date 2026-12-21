@@ -64,6 +64,10 @@ std::string GuestCurrentDir();
 void SetGuestCurrentDir(const std::string& dir);
 extern const char* const kGuestGameDir;  // "C:\\Game"
 
+// ---- exception handling (eh.cpp): host state of the running thread or fiber ----
+struct EhState;
+extern thread_local EhState* tl_eh_state;
+
 // ---- fibers (thread.cpp) ----
 uint32_t FiberConvertThread(uint32_t param);
 uint32_t FiberCreate(uint32_t stack_size, uint32_t start, uint32_t param);

@@ -15,9 +15,11 @@ int GuestScan(const char* str, FILE* f, const char* fmt, uint32_t args, bool sec
 
 uint32_t CrtIob();  // the guest _iob[20]
 FILE* HostFile(uint32_t guest_file);
-uint32_t NewGuestFile(FILE* f, bool binary);
+uint32_t FmodeAddr();  // _fmode
+// A guest FILE over `fd` in the given fopen mode (text or binary); 0 on failure, the descriptor stays open.
+uint32_t WrapGuestFile(int fd, const char* mode);
 bool GuestFileBinary(uint32_t guest_file);
-void RemapGuestFile(uint32_t guest_file, FILE* f);  // null drops the entry
+void RemapGuestFile(uint32_t guest_file, FILE* f);  // null drops the entry and frees the block
 uint32_t OpenGuestFile(const char* name, const char* mode);
 int32_t& Errno();
 uint32_t ErrnoAddr();

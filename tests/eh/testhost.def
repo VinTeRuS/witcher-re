@@ -1,0 +1,4 @@
+LIBRARY testhost.dll
+EXPORTS
+host_sp
+host_heap

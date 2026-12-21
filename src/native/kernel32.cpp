@@ -659,14 +659,6 @@ K(OutputDebugStringA) {
     Log("debug: %s", Str(Arg(c, 0)));
     Return(c, 0, 1);
 }
-K(RaiseException) {
-    uint32_t code = Arg(c, 0);
-    if (code == 0x406d1388u) {  // MSVC SetThreadName convention: ignored
-        Return(c, 0, 4);
-        return;
-    }
-    Fatal("RaiseException %08x from %08x", code, R32(c->esp));
-}
 K(TerminateProcess) {
     Log("TerminateProcess(%u)", Arg(c, 1));
     _exit(int(Arg(c, 1)));
@@ -1983,7 +1975,7 @@ const ImportDef kKernel32[] = {
     E(VirtualAlloc), E(VirtualFree), E(GetProcessHeap), E(HeapFree), E(GlobalMemoryStatus), E(GetModuleHandleA),
     E(LoadLibraryA), E(FreeLibrary), E(GetProcAddress), E(GetModuleFileNameA), E(GetVersionExA),
     E(IsDebuggerPresent), E(SetErrorMode), E(SetUnhandledExceptionFilter), E(UnhandledExceptionFilter),
-    E(OutputDebugStringA), E(RaiseException), E(TerminateProcess), E(GetLastError), E(FormatMessageA),
+    E(OutputDebugStringA), E(TerminateProcess), E(GetLastError), E(FormatMessageA),
     E(CreateThread), E(ResumeThread), E(SuspendThread), E(SetThreadPriority), E(SetThreadAffinityMask),
     E(GetProcessAffinityMask), E(GetExitCodeThread), E(TerminateThread), E(ExitThread), E(Sleep),
     E(ConvertThreadToFiber), E(CreateFiber), E(SwitchToFiber), E(DeleteFiber), E(ConvertFiberToThread),

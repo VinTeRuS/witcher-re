@@ -85,7 +85,6 @@ C(_tempnam) { Return(c, 0); }
 // setjmp/longjmp are emitted inline by the recompiler (SETJMP_IAT in tools/recomp); the slots only need to exist.
 C(_setjmp3) { Return(c, 0); }
 C(longjmp) { Return(c, 0); }
-C(__CxxFrameHandler) { Return(c, 1); }  // ExceptionContinueSearch: C++ exceptions are not supported
 C(op_new) { Return(c, HeapAlloc(Arg(c, 0))); }
 C(op_delete) {
     if (Arg(c, 0)) HeapFree(Arg(c, 0));
@@ -142,7 +141,7 @@ const ImportDef kWitcher[] = {
     {"ws2_32.dll", "#103", Ret<5, 0>}, {"ws2_32.dll", "#108", Ret<1, kSockErr>},
     // CRT
     M(calloc), M(_strdup), M(wcslen), M(wcstombs), M(iswalpha), M(iswdigit), M(iswpunct), M(_CIexp), M(_fpclass),
-    M(_clearfp), M(_strtime), M(_strdate), M(_tempnam), M(_setjmp3), M(longjmp), M(__CxxFrameHandler),
+    M(_clearfp), M(_strtime), M(_strdate), M(_tempnam), M(_setjmp3), M(longjmp),
     {"msvcr90.dll", "??2@YAPAXI@Z", m_op_new}, {"msvcr90.dll", "??3@YAXPAX@Z", m_op_delete},
 };
 #undef M

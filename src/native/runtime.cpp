@@ -303,6 +303,8 @@ extern "C" jmp_buf* RecompSetjmpPrepare(Ctx* ctx, uint32_t guest_buf) {
     s->st_top = ctx->st_top;
     s->fpu_cw = ctx->fpu_cw;
     s->value = 0;
+    const uint32_t chain = R32(ctx->fs_base);
+    memcpy(s->bridge_state, &chain, 4);
     return &s->host;
 }
 
@@ -316,6 +318,9 @@ extern "C" void RecompSetjmpResume(Ctx* ctx, uint32_t guest_buf) {
     ctx->st_top = s->st_top;
     ctx->fpu_cw = s->fpu_cw;
     ctx->eax = s->value;
+    uint32_t chain;
+    memcpy(&chain, s->bridge_state, 4);
+    W32(ctx->fs_base, chain);
 }
 
 extern "C" void RecompLongjmp(Ctx* ctx, uint32_t guest_buf, uint32_t value) {

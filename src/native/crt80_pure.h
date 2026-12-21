@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace native::crt {
@@ -41,6 +42,74 @@ int StrncatS(C* dst, size_t size, const C* src, uint32_t count) {
     for (size_t i = 0; i < n; ++i) dst[have + i] = src[i];
     dst[have + n] = 0;
     return r;
+}
+
+// strncpy_s; strcpy_s is kNoLimit.
+constexpr uint32_t kNoLimit = 0xfffffffeu;
+template <typename C>
+int StrncpyS(C* dst, size_t size, const C* src, uint32_t count) {
+    if (!dst && !size && !count) return 0;
+    if (!dst || !size) return kEINVAL;
+    if (!src) {
+        dst[0] = 0;
+        return count ? kEINVAL : 0;
+    }
+    dst[0] = 0;
+    return StrncatS(dst, size, src, count);
+}
+template <typename C>
+int StrcpyS(C* dst, size_t size, const C* src) {
+    return StrncpyS(dst, size, src, kNoLimit);
+}
+template <typename C>
+int StrcatS(C* dst, size_t size, const C* src) {
+    return StrncatS(dst, size, src, kNoLimit);
+}
+
+// memcpy_s / memmove_s: nothing is copied when it does not fit; memcpy_s also clears the destination.
+inline int MemcpyS(void* dst, size_t size, const void* src, size_t count, bool clear) {
+    if (!count) return 0;
+    if (!dst) return kEINVAL;
+    if (!src || count > size) {
+        if (clear) memset(dst, 0, size);
+        return !src ? kEINVAL : kERANGE;
+    }
+    memmove(dst, src, count);
+    return 0;
+}
+
+// _itoa_s: the sign only in radix 10.
+inline int ItoaS(int32_t value, char* dst, size_t size, unsigned radix) {
+    if (!dst || !size) return kEINVAL;
+    dst[0] = 0;
+    if (radix < 2 || radix > 36) return kEINVAL;
+    bool negative = radix == 10 && value < 0;
+    uint32_t v = negative ? 0u - uint32_t(value) : uint32_t(value);
+    char r[40];
+    size_t n = 0;
+    do {
+        r[n++] = "0123456789abcdefghijklmnopqrstuvwxyz"[v % radix];
+        v /= radix;
+    } while (v);
+    if (negative) r[n++] = '-';
+    if (n >= size) return kERANGE;
+    for (size_t i = 0; i < n; ++i) dst[i] = r[n - 1 - i];
+    dst[n] = 0;
+    return 0;
+}
+
+// Stores a formatted string `s` as sprintf_s / _snprintf_s(count) do: the length, or -1 when it was cut or refused.
+inline int PrintS(char* dst, size_t size, uint32_t count, const std::string& s) {
+    if (!dst || !size) return -1;
+    size_t n = s.size() < count ? s.size() : count;
+    bool cut = n < s.size();
+    if (n >= size) {
+        cut = true;
+        n = count == kTruncate ? size - 1 : 0;
+    }
+    memcpy(dst, s.data(), n);
+    dst[n] = 0;
+    return cut ? -1 : int(n);
 }
 
 // Returns the token or null; *ctx is where the next call resumes.

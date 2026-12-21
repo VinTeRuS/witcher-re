@@ -1,11 +1,15 @@
 // Host-side checks of the pointer-only CRT semantics in src/native/crt80_pure.h. Run from the repo root:
 //   g++ -std=c++17 -Wall -Wextra -Isrc/native tests/crt80_test.cpp -o /tmp/crt80_test && /tmp/crt80_test
 #undef NDEBUG
+#include <fcntl.h>
+
 #include <cassert>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 
 #include "crt80_pure.h"
+#include "crt_text.h"
 
 using namespace native::crt;
 
@@ -60,5 +64,57 @@ int main() {
             assert(present ? hit && reinterpret_cast<const E*>(hit)->key == key : !hit);
         }
     }
+    // strcpy_s / strcat_s / strncpy_s: a full destination, size 0, and no room.
+    char b[4] = "xy";
+    assert(StrcpyS(b, sizeof b, "abc") == 0 && !strcmp(b, "abc"));
+    assert(StrcpyS(b, sizeof b, "abcd") == kERANGE && !b[0]);
+    assert(StrcpyS(b, 0, "a") == kEINVAL && StrcatS(b, 0, "a") == kEINVAL);
+    memcpy(b, "full", 4);
+    assert(StrcatS(b, sizeof b, "a") == kEINVAL && !b[0]);
+    assert(StrcatS(b, sizeof b, "ab") == 0 && StrcatS(b, sizeof b, "cd") == kERANGE && !b[0]);
+    assert(StrncpyS(b, sizeof b, "abcdef", 2) == 0 && !strcmp(b, "ab"));
+    assert(StrncpyS(b, sizeof b, "abcdef", kTruncate) == kSTRUNCATE && !strcmp(b, "abc"));
+    assert(StrncpyS(b, sizeof b, "abcdef", 4) == kERANGE && !b[0]);
+    char16_t wb[3] = u"a";
+    assert(StrcatS<char16_t>(wb, 3, u"bc") == kERANGE && !wb[0]);
+
+    char m[4] = "abc";
+    assert(MemcpyS(m, 4, "12345", 5, false) == kERANGE && !strcmp(m, "abc"));
+    assert(MemcpyS(m, 4, "12345", 5, true) == kERANGE && !m[0] && !m[3]);
+
+    char it[8];
+    assert(ItoaS(-2147483647 - 1, it, sizeof it, 10) == kERANGE && !it[0]);
+    assert(ItoaS(-12, it, sizeof it, 10) == 0 && !strcmp(it, "-12"));
+    assert(ItoaS(255, it, 3, 16) == 0 && !strcmp(it, "ff"));
+    assert(ItoaS(255, it, 2, 16) == kERANGE && ItoaS(1, it, 0, 10) == kEINVAL && ItoaS(1, it, 8, 37) == kEINVAL);
+
+    char p4[4];
+    assert(PrintS(p4, 4, kNoLimit, "abc") == 3 && PrintS(p4, 4, kNoLimit, "abcd") == -1 && !p4[0]);
+    assert(PrintS(p4, 4, kTruncate, "abcdef") == -1 && !strcmp(p4, "abc"));
+    assert(PrintS(p4, 4, 2, "abcdef") == -1 && !strcmp(p4, "ab"));
+
+    // Text mode: CRLF <-> LF, Ctrl-Z, positions in file bytes, pairs across the read buffer.
+    char path[] = "/tmp/crt80_text_XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    TextStream t(fd);
+    assert(t.Write("one\ntwo\n", 8) == 8 && lseek(fd, 0, SEEK_END) == 10);
+    assert(t.Seek(0, SEEK_SET) == 0);
+    char in[16] = {};
+    assert(t.Read(in, 4) == 4 && !memcmp(in, "one\n", 4) && t.Seek(0, SEEK_CUR) == 5);
+    off_t mark = t.Seek(0, SEEK_CUR);
+    assert(t.Read(in, 16) == 4 && !memcmp(in, "two\n", 4) && t.Seek(0, SEEK_CUR) == 10);
+    assert(t.Seek(mark, SEEK_SET) == mark && t.Read(in, 1) == 1 && in[0] == 't');
+    assert(t.Write("W", 1) == 1 && t.Seek(5, SEEK_SET) == 5 && t.Read(in, 3) == 3 && !memcmp(in, "tWo", 3));
+    assert(ftruncate(fd, 0) == 0 && pwrite(fd, "a\rb\r\n\x1azz", 8, 0) == 8 && t.Seek(0, SEEK_SET) == 0);
+    assert(t.Read(in, 16) == 4 && !memcmp(in, "a\rb\n", 4) && t.Read(in, 16) == 0);
+    std::string big(sizeof t.raw - 1, 'x');
+    big += "\r\ny\r";
+    assert(ftruncate(fd, 0) == 0 && pwrite(fd, big.data(), big.size(), 0) == ssize_t(big.size()) && t.Seek(0, SEEK_SET) == 0);
+    std::string text(big.size(), 0);
+    long n = t.Read(&text[0], text.size());
+    assert(n == long(big.size()) - 1 && text[sizeof t.raw - 1] == '\n' && text[n - 1] == '\r');
+    close(fd);
+    unlink(path);
     puts("crt80: ok");
 }

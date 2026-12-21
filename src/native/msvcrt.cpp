@@ -1,6 +1,7 @@
 // MSVCR90 for the native host: the C runtime functions witcher.exe imports. Guest pointers are host
 // pointers (flat guest memory), so most functions forward to the host C library directly. Variadic functions read
 // their arguments from the guest stack with the 32-bit MSVC layout.
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -18,6 +19,7 @@
 
 #include "crt.h"
 #include "crt80_pure.h"
+#include "crt_text.h"
 
 namespace native {
 
@@ -282,11 +284,11 @@ FILE* HostFile(uint32_t f) {
     return it == g_files.end() ? nullptr : it->second;
 }
 
-uint32_t NewGuestFile(FILE* f, bool binary) {
+uint32_t NewGuestFile(FILE* f, int fd, bool binary) {
     uint32_t g = HeapAlloc(32);
     memset(Ptr<void>(g), 0, 32);
     W32(g + 12, binary ? kFileBinary : 0);
-    W32(g + 16, uint32_t(fileno(f)));
+    W32(g + 16, uint32_t(fd));
     std::lock_guard<std::mutex> lock(g_files_mutex);
     g_files[g] = f;
     return g;
@@ -296,21 +298,96 @@ bool GuestFileBinary(uint32_t f) { return (R32(f + 12) & kFileBinary) != 0; }
 
 void RemapGuestFile(uint32_t guest, FILE* f) {
     std::lock_guard<std::mutex> lock(g_files_mutex);
-    if (f) g_files[guest] = f;
-    else g_files.erase(guest);
+    if (f) {
+        g_files[guest] = f;
+        return;
+    }
+    g_files.erase(guest);
+    if (guest < g_iob || guest >= g_iob + 20 * 32) HeapFree(guest);
 }
 
-uint32_t OpenGuestFile(const char* name, const char* mode) {
+namespace {
+
+// A stream that translates text mode; unbuffered on the stdio side so ftell asks TextStream.
+ssize_t TextCookieRead(void* p, char* buf, size_t n) { return static_cast<crt::TextStream*>(p)->Read(buf, n); }
+ssize_t TextCookieWrite(void* p, const char* buf, size_t n) {
+    long r = static_cast<crt::TextStream*>(p)->Write(buf, n);
+    return r < 0 ? 0 : r;
+}
+int TextCookieClose(void* p) {
+    auto* t = static_cast<crt::TextStream*>(p);
+    int r = close(t->fd);
+    delete t;
+    return r;
+}
+#ifdef __BIONIC__
+int BionicRead(void* p, char* buf, int n) { return int(TextCookieRead(p, buf, size_t(n))); }
+int BionicWrite(void* p, const char* buf, int n) { return int(TextCookieWrite(p, buf, size_t(n))); }
+fpos64_t BionicSeek(void* p, fpos64_t off, int whence) { return static_cast<crt::TextStream*>(p)->Seek(off, whence); }
+#else
+int TextCookieSeek(void* p, off64_t* off, int whence) {
+    off_t at = static_cast<crt::TextStream*>(p)->Seek(*off, whence);
+    if (at < 0) return -1;
+    *off = at;
+    return 0;
+}
+#endif
+
+FILE* TextFile(int fd, const char* mode) {
+    auto* t = new crt::TextStream(fd);
+#ifdef __BIONIC__
+    FILE* f = funopen64(t, BionicRead, BionicWrite, BionicSeek, TextCookieClose);
+#else
+    FILE* f = fopencookie(t, mode, {TextCookieRead, TextCookieWrite, TextCookieSeek, TextCookieClose});
+#endif
+    if (!f) {
+        delete t;
+        return nullptr;
+    }
+    setvbuf(f, nullptr, _IONBF, 0);
+    return f;
+}
+
+}  // namespace
+
+uint32_t FmodeAddr() {
+    static const uint32_t a = [] {
+        uint32_t p = HeapAlloc(4);
+        W32(p, 0);
+        return p;
+    }();
+    return a;
+}
+
+// "b" or "t" in the mode, else _fmode decides (_O_BINARY 0x8000).
+uint32_t WrapGuestFile(int fd, const char* mode) {
     std::string m;
-    for (const char* p = mode; *p; ++p)
-        if (strchr("rwab+", *p)) m += *p;
-    std::string host = HostPath(name);
-    FILE* f = fopen(host.c_str(), m.c_str());
+    for (const char* p = mode; *p && *p != ','; ++p)
+        if (strchr("rwa+", *p)) m += *p;
+    bool binary = strchr(mode, 'b') || (!strchr(mode, 't') && (R32(FmodeAddr()) & 0x8000));
+    FILE* f = binary ? fdopen(fd, m.c_str()) : TextFile(fd, m.c_str());
     if (!f) {
         Errno() = errno;
         return 0;
     }
-    return NewGuestFile(f, m.find('b') != std::string::npos);
+    return NewGuestFile(f, fd, binary);
+}
+
+uint32_t OpenGuestFile(const char* name, const char* mode) {
+    int flags = *mode == 'w' ? O_WRONLY | O_CREAT | O_TRUNC : *mode == 'a' ? O_WRONLY | O_CREAT | O_APPEND : O_RDONLY;
+    if (*mode != 'r' && *mode != 'w' && *mode != 'a') {
+        Errno() = crt::kEINVAL;
+        return 0;
+    }
+    if (strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
+    int fd = open(HostPath(name).c_str(), flags, 0666);
+    if (fd < 0) {
+        Errno() = errno;
+        return 0;
+    }
+    uint32_t g = WrapGuestFile(fd, mode);
+    if (!g) close(fd);
+    return g;
 }
 
 namespace {
@@ -360,16 +437,19 @@ namespace {
 #define C(name) void m_##name(Ctx* c)
 
 // memory and strings
+// errno_t result of the _s functions; a failure also sets errno.
+void ReturnS(Ctx* c, int e) {
+    if (e && e != crt::kSTRUNCATE) Errno() = e;
+    Return(c, uint32_t(e));
+}
 C(memset) { Return(c, Addr(memset(Ptr<void>(Arg(c, 0)), int(Arg(c, 1)), Arg(c, 2)))); }
 C(memcpy) { Return(c, Addr(memmove(Ptr<void>(Arg(c, 0)), Ptr<void>(Arg(c, 1)), Arg(c, 2)))); }
 C(memmove) { Return(c, Addr(memmove(Ptr<void>(Arg(c, 0)), Ptr<void>(Arg(c, 1)), Arg(c, 2)))); }
 C(memmove_s) {
-    memmove(Ptr<void>(Arg(c, 0)), Ptr<void>(Arg(c, 2)), Arg(c, 3) < Arg(c, 1) ? Arg(c, 3) : Arg(c, 1));
-    Return(c, 0);
+    Return(c, uint32_t(crt::MemcpyS(Ptr<void>(Arg(c, 0)), Arg(c, 1), Ptr<void>(Arg(c, 2)), Arg(c, 3), false)));
 }
 C(memcpy_s) {
-    memmove(Ptr<void>(Arg(c, 0)), Ptr<void>(Arg(c, 2)), Arg(c, 3) < Arg(c, 1) ? Arg(c, 3) : Arg(c, 1));
-    Return(c, 0);
+    Return(c, uint32_t(crt::MemcpyS(Ptr<void>(Arg(c, 0)), Arg(c, 1), Ptr<void>(Arg(c, 2)), Arg(c, 3), true)));
 }
 C(memchr) { Return(c, Addr(memchr(Ptr<void>(Arg(c, 0)), int(Arg(c, 1)), Arg(c, 2)))); }
 C(strchr) { Return(c, Addr(strchr(Str(Arg(c, 0)), int(Arg(c, 1))))); }
@@ -385,37 +465,9 @@ C(_strnicmp) { Return(c, uint32_t(strncasecmp(Str(Arg(c, 0)), Str(Arg(c, 1)), Ar
 C(strncpy) { Return(c, Addr(strncpy(Str(Arg(c, 0)), Str(Arg(c, 1)), Arg(c, 2)))); }
 C(strncat) { Return(c, Addr(strncat(Str(Arg(c, 0)), Str(Arg(c, 1)), Arg(c, 2)))); }
 C(strnlen) { Return(c, uint32_t(strnlen(Str(Arg(c, 0)), Arg(c, 1)))); }
-C(strcpy_s) {
-    char* d = Str(Arg(c, 0));
-    uint32_t size = Arg(c, 1);
-    const char* s = Str(Arg(c, 2));
-    size_t n = strlen(s);
-    if (n >= size) n = size - 1;
-    memcpy(d, s, n);
-    d[n] = 0;
-    Return(c, 0);
-}
-C(strcat_s) {
-    char* d = Str(Arg(c, 0));
-    uint32_t size = Arg(c, 1);
-    size_t have = strnlen(d, size);
-    const char* s = Str(Arg(c, 2));
-    size_t n = strlen(s);
-    if (have + n >= size) n = size - have - 1;
-    memcpy(d + have, s, n);
-    d[have + n] = 0;
-    Return(c, 0);
-}
-C(strncpy_s) {
-    char* d = Str(Arg(c, 0));
-    uint32_t size = Arg(c, 1), count = Arg(c, 3);
-    const char* s = Str(Arg(c, 2));
-    size_t n = strnlen(s, count == 0xffffffffu ? size : count);
-    if (n >= size) n = size - 1;
-    memcpy(d, s, n);
-    d[n] = 0;
-    Return(c, 0);
-}
+C(strcpy_s) { ReturnS(c, crt::StrcpyS(Str(Arg(c, 0)), Arg(c, 1), Str(Arg(c, 2)))); }
+C(strcat_s) { ReturnS(c, crt::StrcatS(Str(Arg(c, 0)), Arg(c, 1), Str(Arg(c, 2)))); }
+C(strncpy_s) { ReturnS(c, crt::StrncpyS(Str(Arg(c, 0)), Arg(c, 1), Str(Arg(c, 2)), Arg(c, 3))); }
 C(strtok) {
     uint32_t s = Arg(c, 0);
     const char* delim = Str(Arg(c, 1));
@@ -453,23 +505,7 @@ C(strerror) {
     snprintf(Str(buf), 128, "%s", strerror(int(Arg(c, 0))));
     Return(c, buf);
 }
-C(_itoa_s) {
-    uint32_t radix = Arg(c, 3);
-    int32_t v = int32_t(Arg(c, 0));
-    char tmp[40];
-    if (radix == 10) snprintf(tmp, sizeof(tmp), "%d", v);
-    else if (radix == 16) snprintf(tmp, sizeof(tmp), "%x", uint32_t(v));
-    else {
-        uint32_t u = uint32_t(v);
-        char r[40];
-        int n = 0;
-        do { r[n++] = "0123456789abcdefghijklmnopqrstuvwxyz"[u % radix]; u /= radix; } while (u);
-        for (int i = 0; i < n; ++i) tmp[i] = r[n - 1 - i];
-        tmp[n] = 0;
-    }
-    strncpy(Str(Arg(c, 1)), tmp, Arg(c, 2));
-    Return(c, 0);
-}
+C(_itoa_s) { ReturnS(c, crt::ItoaS(int32_t(Arg(c, 0)), Str(Arg(c, 1)), Arg(c, 2), Arg(c, 3))); }
 
 // character classes (C locale)
 C(toupper) { Return(c, uint32_t(toupper(int(Arg(c, 0))))); }
@@ -494,20 +530,9 @@ uint32_t WLen(uint32_t s) {
     while (R16(s + 2 * n)) ++n;
     return n;
 }
-C(wcscpy_s) {
-    uint32_t d = Arg(c, 0), size = Arg(c, 1), s = Arg(c, 2), n = WLen(s);
-    if (n >= size) n = size - 1;
-    memmove(Ptr<void>(d), Ptr<void>(s), 2 * n);
-    W16(d + 2 * n, 0);
-    Return(c, 0);
-}
-C(wcscat_s) {
-    uint32_t d = Arg(c, 0), size = Arg(c, 1), s = Arg(c, 2), have = WLen(d), n = WLen(s);
-    if (have + n >= size) n = size - have - 1;
-    memmove(Ptr<void>(d + 2 * have), Ptr<void>(s), 2 * n);
-    W16(d + 2 * (have + n), 0);
-    Return(c, 0);
-}
+char16_t* W(uint32_t a) { return Ptr<char16_t>(a); }
+C(wcscpy_s) { ReturnS(c, crt::StrcpyS(W(Arg(c, 0)), Arg(c, 1), W(Arg(c, 2)))); }
+C(wcscat_s) { ReturnS(c, crt::StrcatS(W(Arg(c, 0)), Arg(c, 1), W(Arg(c, 2)))); }
 C(wcsstr) {
     uint32_t h = Arg(c, 0), n = Arg(c, 1), nl = WLen(n);
     for (uint32_t p = h;; p += 2) {
@@ -519,16 +544,27 @@ C(wcsstr) {
     }
     Return(c, 0);
 }
+// (size_t* converted, char* dst, size, const wchar_t** src, count): *converted includes the terminator.
 C(wcsrtombs_s) {
-    uint32_t ret = Arg(c, 0), dst = Arg(c, 1), size = Arg(c, 2), srcp = Arg(c, 3), count = Arg(c, 4);
-    uint32_t s = R32(srcp), n = 0;
-    while (R16(s + 2 * n) && n < count && (!dst || n + 1 < size)) {
+    uint32_t ret = Arg(c, 0), dst = Arg(c, 1), size = Arg(c, 2), s = R32(Arg(c, 3)), count = Arg(c, 4), n = 0;
+    auto fail = [&](int e) {
+        if (dst && size) W8(dst, 0);
+        if (ret) W32(ret, 0);
+        ReturnS(c, e);
+    };
+    int result = 0;
+    for (; R16(s + 2 * n) && (!dst || n < count); ++n) {
+        if (R16(s + 2 * n) > 255) return fail(crt::kEILSEQ);
+        if (dst && n + 1 >= size) {
+            if (count != crt::kTruncate) return fail(crt::kERANGE);
+            result = crt::kSTRUNCATE;
+            break;
+        }
         if (dst) W8(dst + n, uint8_t(R16(s + 2 * n)));
-        ++n;
     }
-    if (dst) W8(dst + n, 0);
+    if (dst && size) W8(dst + n, 0);
     if (ret) W32(ret, n + 1);
-    Return(c, 0);
+    Return(c, uint32_t(result));
 }
 C(swscanf) {
     // Narrow both strings (the engine only scans ASCII content).
@@ -571,13 +607,6 @@ C(_strtoui64) {
 }
 
 // formatted I/O
-void PutFormatted(uint32_t dst, uint32_t size, const std::string& s, bool truncate_ok) {
-    (void)truncate_ok;
-    if (!size) return;
-    size_t n = s.size() < size - 1 ? s.size() : size - 1;
-    memcpy(Str(dst), s.data(), n);
-    Str(dst)[n] = 0;
-}
 C(sprintf) {
     std::string s = GuestFormat(Str(Arg(c, 1)), c->esp + 12);
     memcpy(Str(Arg(c, 0)), s.c_str(), s.size() + 1);
@@ -585,8 +614,7 @@ C(sprintf) {
 }
 C(sprintf_s) {
     std::string s = GuestFormat(Str(Arg(c, 2)), c->esp + 16);
-    PutFormatted(Arg(c, 0), Arg(c, 1), s, false);
-    Return(c, uint32_t(s.size()));
+    Return(c, uint32_t(crt::PrintS(Str(Arg(c, 0)), Arg(c, 1), crt::kNoLimit, s)));
 }
 C(_snprintf) {
     std::string s = GuestFormat(Str(Arg(c, 2)), c->esp + 16);
@@ -598,8 +626,7 @@ C(_snprintf) {
 }
 C(_snprintf_s) {
     std::string s = GuestFormat(Str(Arg(c, 3)), c->esp + 20);
-    PutFormatted(Arg(c, 0), Arg(c, 1), s, true);
-    Return(c, s.size() < Arg(c, 1) ? uint32_t(s.size()) : 0xffffffffu);
+    Return(c, uint32_t(crt::PrintS(Str(Arg(c, 0)), Arg(c, 1), Arg(c, 2), s)));
 }
 C(_vsnprintf) {
     std::string s = GuestFormat(Str(Arg(c, 2)), Arg(c, 3));
@@ -610,8 +637,7 @@ C(_vsnprintf) {
 }
 C(_vsnprintf_s) {
     std::string s = GuestFormat(Str(Arg(c, 3)), Arg(c, 4));
-    PutFormatted(Arg(c, 0), Arg(c, 1), s, true);
-    Return(c, s.size() < Arg(c, 1) ? uint32_t(s.size()) : 0xffffffffu);
+    Return(c, uint32_t(crt::PrintS(Str(Arg(c, 0)), Arg(c, 1), Arg(c, 2), s)));
 }
 C(sscanf) { Return(c, uint32_t(GuestScan(Str(Arg(c, 0)), nullptr, Str(Arg(c, 1)), c->esp + 12, false))); }
 C(sscanf_s) { Return(c, uint32_t(GuestScan(Str(Arg(c, 0)), nullptr, Str(Arg(c, 1)), c->esp + 12, true))); }
@@ -635,10 +661,9 @@ C(fclose) {
     FILE* f = HostFile(Arg(c, 0));
     if (f && f != stdin && f != stdout && f != stderr) {
         fclose(f);
-        std::lock_guard<std::mutex> lock(g_files_mutex);
-        g_files.erase(Arg(c, 0));
+        RemapGuestFile(Arg(c, 0), nullptr);
     }
-    Return(c, 0);
+    Return(c, f ? 0 : 0xffffffffu);
 }
 C(fread) {
     FILE* f = HostFile(Arg(c, 3));
@@ -870,34 +895,7 @@ C(abort) { Fatal("abort() from %08x", R32(c->esp)); }
 C(_amsg_exit) { Fatal("_amsg_exit(%u)", Arg(c, 0)); }
 C(_purecall) { Fatal("pure virtual call from %08x", R32(c->esp)); }
 C(terminate) { Fatal("terminate() from %08x", R32(c->esp)); }
-// Printable guest string at a (or "" when it does not look like one), for exception diagnostics.
-std::string MaybeString(uint32_t a) {
-    if (a < 0x10000 || a >= 0x80000000u) return "";
-    std::string out;
-    for (uint32_t i = 0; i < 160; ++i) {
-        uint8_t ch = R8(a + i);
-        if (!ch) break;
-        if (ch < 0x20 && ch != '\n' && ch != '\t') return "";
-        out += char(ch);
-    }
-    return out.size() >= 3 ? out : "";
-}
-C(_CxxThrowException) {
-    // Not supported yet: log what was thrown (the object's dwords and any strings they point to) before stopping.
-    uint32_t obj = Arg(c, 0);
-    Log("C++ exception from %08x: object %08x, throw info %08x", R32(c->esp), obj, Arg(c, 1));
-    for (uint32_t i = 0; obj && i < 16; ++i) {
-        uint32_t v = R32(obj + 4 * i);
-        std::string str = MaybeString(v);
-        if (str.empty()) {  // one level deeper: a pointer to a structure holding a string pointer
-            for (uint32_t k = 0; k < 4 && str.empty(); ++k) str = v >= 0x10000 && v < 0x80000000u ? MaybeString(R32(v + 4 * k)) : "";
-        }
-        Log("  +%02x: %08x %s", 4 * i, v, str.c_str());
-    }
-    Fatal("C++ exception thrown from %08x (object %08x, type %08x): not supported yet", R32(c->esp), obj, Arg(c, 1));
-}
 C(__CppXcptFilter) { Return(c, 0); }
-C(_except_handler4_common) { Return(c, 1); }  // ExceptionContinueSearch
 
 // ---- MSVC RTTI ----
 // Complete object locator (vtable[-1]): signature, offset, cdOffset, pTypeDescriptor, pClassHierarchyDescriptor.
@@ -955,11 +953,8 @@ C(_cexit) {
     g_onexit.clear();
     Return(c, 0);
 }
-uint32_t g_fmode = 0, g_commode = 0;
-C(__p__fmode) {
-    if (!g_fmode) g_fmode = HeapAlloc(4), W32(g_fmode, 0);
-    Return(c, g_fmode);
-}
+uint32_t g_commode = 0;
+C(__p__fmode) { Return(c, FmodeAddr()); }
 C(__p__commode) {
     if (!g_commode) g_commode = HeapAlloc(4), W32(g_commode, 0);
     Return(c, g_commode);
@@ -1327,15 +1322,11 @@ C(wcstod) {
     if (Arg(c, 1)) W32(Arg(c, 1), Arg(c, 0) + 2 * uint32_t(end - s.c_str()));
     ReturnF(c, v);
 }
-// C++ exceptions: not supported yet (see _CxxThrowException); a frame handler only sees SEH unwinds.
-C(__CxxFrameHandler3) { Return(c, 1); }  // ExceptionContinueSearch
-C(_except_handler3) { Return(c, 1); }
-
 #undef C
 
 #define E(name) {"msvcr90.dll", #name, m_##name}
 const ImportDef kMsvcr80[] = {
-    E(__set_app_type), E(__setusermatherr), E(_configthreadlocale), E(_invoke_watson), E(_XcptFilter), E(_cexit), E(__p__fmode), E(__p__commode), E(__getmainargs), E(_ismbblead), E(_setmbcp), E(setlocale), E(signal), E(_getch), E(getenv), E(tmpfile), E(_getdrive), E(_control87), E(_controlfp), E(strcmp), E(isprint), E(atol), E(vsprintf), E(vfprintf), E(printf), E(_ltoa), E(_ultoa), E(_ltow), E(_ultow), E(_finite), E(_CIsin), E(_CIlog), E(_ecvt), E(_fcvt), E(_aligned_malloc), E(_aligned_free), E(_aligned_realloc), E(_beginthreadex), E(_time64), E(_time32), E(_mktime64), E(strftime), E(_stat64i32), E(_wstat64i32), E(_wgetcwd), E(_wgetdcwd), E(_searchenv), E(_wsearchenv), E(_spawnv), E(_wspawnv), E(wcschr), E(wcsrchr), E(wcscspn), E(wcsncpy), E(wcsncat), E(wcsncmp), E(_wcsicmp), E(_wcsnicmp), E(_wcslwr), E(iswctype), E(wcstol), E(wcstoul), E(_wtol), E(wcstod), E(__CxxFrameHandler3), E(_except_handler3),
+    E(__set_app_type), E(__setusermatherr), E(_configthreadlocale), E(_invoke_watson), E(_XcptFilter), E(_cexit), E(__p__fmode), E(__p__commode), E(__getmainargs), E(_ismbblead), E(_setmbcp), E(setlocale), E(signal), E(_getch), E(getenv), E(tmpfile), E(_getdrive), E(_control87), E(_controlfp), E(strcmp), E(isprint), E(atol), E(vsprintf), E(vfprintf), E(printf), E(_ltoa), E(_ultoa), E(_ltow), E(_ultow), E(_finite), E(_CIsin), E(_CIlog), E(_ecvt), E(_fcvt), E(_aligned_malloc), E(_aligned_free), E(_aligned_realloc), E(_beginthreadex), E(_time64), E(_time32), E(_mktime64), E(strftime), E(_stat64i32), E(_wstat64i32), E(_wgetcwd), E(_wgetdcwd), E(_searchenv), E(_wsearchenv), E(_spawnv), E(_wspawnv), E(wcschr), E(wcsrchr), E(wcscspn), E(wcsncpy), E(wcsncat), E(wcsncmp), E(_wcsicmp), E(_wcsnicmp), E(_wcslwr), E(iswctype), E(wcstol), E(wcstoul), E(_wtol), E(wcstod),
     E(memset), E(memcpy), E(memmove), E(memmove_s), E(memcpy_s), E(memchr), E(strchr), E(strrchr), E(strstr),
     E(strpbrk), E(strspn), E(strcspn), E(strncmp), E(strcoll), E(_stricmp), E(_strnicmp), E(strncpy), E(strncat),
     E(strnlen), E(strcpy_s), E(strcat_s), E(strncpy_s), E(strtok), E(_strupr), E(_strlwr), E(strerror),
@@ -1351,8 +1342,8 @@ const ImportDef kMsvcr80[] = {
     E(_gmtime64), E(_ftime64), E(_initterm), E(_initterm_e), E(_onexit), E(__dllonexit), E(_lock), E(_unlock),
     E(_encode_pointer), E(_decode_pointer), E(_encoded_null), E(_crt_debugger_hook),
     E(__clean_type_info_names_internal), E(_set_purecall_handler), E(_errno), E(_controlfp_s), E(localeconv),
-    E(exit), E(_exit), E(abort), E(_amsg_exit), E(_purecall), E(_CxxThrowException), E(__CppXcptFilter),
-    E(_except_handler4_common), E(__RTtypeid), E(__RTDynamicCast),
+    E(exit), E(_exit), E(abort), E(_amsg_exit), E(_purecall), E(__CppXcptFilter),
+    E(__RTtypeid), E(__RTDynamicCast),
     {"msvcr90.dll", "?terminate@@YAXXZ", m_terminate},
     {"msvcr90.dll", "??8type_info@@QBE_NABV0@@Z", m_type_info_eq},
     {"msvcr90.dll", "?before@type_info@@QBEHABV1@@Z", m_type_info_before},

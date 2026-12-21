@@ -15,12 +15,12 @@ start)
     rm -f $P.out $P.cmd
     env WITCHERRE_CREDIT="The Witcher Android port by VinTeRuS" WITCHERRE_AUDIO=${AUDIO:-0} WITCHERRE_WINDOWED=1 WITCHERRE_IGNORE_FOCUS=1 \
         WITCHERRE_TIME_SCALE=${SCALE:-4} WITCHERRE_DBG=$P SDL_VIDEODRIVER=x11 MESA_VK_WSI_DEBUG=sw SDL_AUDIODRIVER=dummy "$@" \
-        nohup nice -n 5 ${PIN:+taskset -c $PIN} xvfb-run -a -s "-screen 0 1280x720x24" ~/witcher-re/build/native/witcher-native "$HOME/.wine/drive_c/GOG Games/The Witcher" > run.out 2>&1 &
+        nohup nice -n 5 ${PIN:+taskset -c $PIN} xvfb-run -a -s "-screen 0 1280x720x24" ~/witcher-re/build/native/witcher-native ~/witcher-re-data/game > run.out 2>&1 &
     for i in $(seq 1 240); do [ -p $P.cmd ] && break; sleep 0.5; done
     "$SELF" ping
     ;;
 stop)
-    pkill -KILL -f build/native/witcher-native; pkill -KILL -f "Xvfb.*screen 0 1280x720"; rm -f $P.cmd $P.out; echo stopped
+    pkill -KILL -f build/native/witcher-native; rm -f $P.cmd $P.out; echo stopped
     ;;
 png)
     "$SELF" shot >/dev/null
