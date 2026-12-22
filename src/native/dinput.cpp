@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include <SDL2/SDL.h>
+
 #include "win.h"
 
 namespace native {
@@ -68,6 +70,8 @@ struct Device {
     std::vector<int32_t> format_ofs;
     uint32_t data_size = 0;
     bool acquired = false;
+    std::vector<uint8_t> reported;  // GetDeviceData: key states already delivered, per object
+    uint32_t sequence = 0;
 };
 
 const char* KeyName(uint8_t dik) {
@@ -319,8 +323,33 @@ M(GetDeviceState) {
     Return(c, kDI_OK, 3);
 }
 M(GetDeviceData) {
-    // Buffered input is not provided: no events.
-    if (Arg(c, 3)) W32(Arg(c, 3), 0);
+    // (this, cbObjectData, rgdod, pdwInOut, flags): the keyboard's changes since the last call, as DIDEVICEOBJECTDATA
+    // {dwOfs, dwData, dwTimeStamp, dwSequence, uAppData}. The Witcher reads the keyboard only this way.
+    // shortcut: a key pressed and released between two calls is missed; queue SDL events if short taps get lost.
+    Device* d = Dev(Arg(c, 0));
+    const uint32_t stride = Arg(c, 1), out = Arg(c, 2), inout = Arg(c, 3);
+    const bool peek = Arg(c, 4) & 1;  // DIGDD_PEEK
+    const uint32_t room = inout ? R32(inout) : 0;
+    uint32_t n = 0;
+    if (d->kind == Kind::Keyboard && d->acquired) {
+        d->reported.resize(d->objects.size());
+        for (size_t i = 0; i < d->objects.size() && n < room; ++i) {
+            const int32_t ofs = i < d->format_ofs.size() ? d->format_ofs[i] : int32_t(d->objects[i].ofs);
+            const uint8_t down = DikDown(d->objects[i].dik) ? 0x80 : 0;
+            if (ofs < 0 || down == d->reported[i]) continue;
+            if (!peek) d->reported[i] = down;
+            if (out) {
+                const uint32_t e = out + n * stride;
+                W32(e, uint32_t(ofs));
+                W32(e + 4, down);
+                W32(e + 8, uint32_t(SDL_GetTicks()));
+                W32(e + 12, ++d->sequence);
+                if (stride >= 20) W32(e + 16, 0);
+            }
+            ++n;
+        }
+    }
+    if (inout) W32(inout, n);
     Return(c, kDI_OK, 5);
 }
 M(SetDataFormat) {
