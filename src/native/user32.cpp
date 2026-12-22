@@ -27,6 +27,7 @@ void InitInput();
 bool VkDown(uint32_t vk);
 extern SDL_Window* g_sdl_window;
 
+void SendWindowSize();
 namespace {
 
 constexpr uint32_t kMainWindow = 0x00010010u;
@@ -102,16 +103,6 @@ U(RegisterClassExA) {
 }
 U(UnregisterClassA) { Return(c, 1, 2); }
 
-U(CreateWindowExA) {
-    uint32_t cls = Arg(c, 1);
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::string n = cls < 0x10000 ? "#" + std::to_string(cls) : std::string(Str(cls));
-    uint32_t h = g_next_window;
-    g_next_window += 4;
-    g_window_proc[h] = g_classes[n];
-    Log("CreateWindowExA(%s) -> %08x", n.c_str(), h);
-    Return(c, h, 12);
-}
 U(DestroyWindow) { Return(c, 1, 1); }
 U(wvsprintfA) {
     std::string s = GuestFormat(Str(Arg(c, 1)), Arg(c, 2));
@@ -360,6 +351,14 @@ U(RegisterClassA) {
     std::string n = name < 0x10000 ? "#" + std::to_string(name) : std::string(Str(name));
     Return(c, AddClass(n, R32(wc + 4)), 1);
 }
+U(CreateWindowExA) {
+    uint32_t cls = Arg(c, 1);
+    std::string n = cls < 0x10000 ? "#" + std::to_string(cls) : std::string(Str(cls));
+    uint32_t r = CreateWindowCommon(Arg(c, 0), n, Arg(c, 2), Arg(c, 3), int32_t(Arg(c, 4)), int32_t(Arg(c, 5)),
+                                    int32_t(Arg(c, 6)), int32_t(Arg(c, 7)), Arg(c, 8), Arg(c, 9), Arg(c, 10),
+                                    Arg(c, 11));
+    Return(c, r, 12);
+}
 U(CreateWindowExW) {
     uint32_t r = CreateWindowCommon(Arg(c, 0), ClassName(Arg(c, 1)), Arg(c, 2), Arg(c, 3), int32_t(Arg(c, 4)),
                                     int32_t(Arg(c, 5)), int32_t(Arg(c, 6)), int32_t(Arg(c, 7)), Arg(c, 8), Arg(c, 9),
@@ -512,7 +511,10 @@ U(ShowWindow) {
     Return(c, 0, 2);
 }
 U(UpdateWindow) { Return(c, 1, 1); }
-U(SetWindowPos) { Return(c, 1, 7); }
+U(SetWindowPos) {
+    if (Arg(c, 0) == kMainWindow && !(Arg(c, 6) & 1)) SendWindowSize();  // SWP_NOSIZE
+    Return(c, 1, 7);
+}
 U(MoveWindow) { Return(c, 1, 6); }
 U(SetWindowTextW) {
     // The game's own title, with the port's credit after it.
@@ -789,6 +791,16 @@ const ImportDef kUser32[] = {
 ImportRegistrar g_user32(kUser32);
 
 }  // namespace
+
+// WM_SIZE with the display size, which the window always has: the game sizes its GUI only from this message, once the
+// GUI exists. The flag stops a handler that repositions the window from recursing.
+void SendWindowSize() {
+    static thread_local bool sending = false;
+    if (sending) return;
+    sending = true;
+    Send(kMainWindow, kWmSize, 0, uint32_t(g_height) << 16 | uint32_t(g_width));
+    sending = false;
+}
 
 uint32_t HostWindow() { return kMainWindow; }
 

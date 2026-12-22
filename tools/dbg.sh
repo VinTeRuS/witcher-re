@@ -20,7 +20,7 @@ start)
     "$SELF" ping
     ;;
 stop)
-    pkill -KILL -f build/native/witcher-native; rm -f $P.cmd $P.out; echo stopped
+    pkill -KILL -x witcher-native; rm -f $P.cmd $P.out; echo stopped
     ;;
 png)
     "$SELF" shot >/dev/null

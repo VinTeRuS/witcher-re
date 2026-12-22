@@ -375,7 +375,7 @@ uint32_t ModuleHandle(const std::string& name) {
 // Libraries the host provides (LoadLibrary succeeds for these only).
 bool KnownLibrary(const std::string& name) {
     static const char* known[] = {"kernel32.dll", "user32.dll", "advapi32.dll", "msvcr90.dll", "d3d9.dll",
-                                  "dsound.dll", "dinput8.dll", "winmm.dll", "ws2_32.dll",
+                                  "dsound.dll", "ddraw.dll", "dinput8.dll", "winmm.dll", "ws2_32.dll",
                                   "wsock32.dll", "shell32.dll", "ole32.dll", "gdi32.dll", "imm32.dll", "usp10.dll",
                                   "version.dll", "psapi.dll", "dbghelp.dll", "witcher.exe"};
     for (const char* k : known)
@@ -562,7 +562,11 @@ ExtraDll g_extra[] = {{"d3dx9_35.dll", "d3dx9_35.dll", kExtraBase, {}},  // base
                       {"msvcp80.dll", "msvcp80.dll", kExtraBase + 0x400000, {}},
                       {"commonlibs.dll", "commonlibs.dll", kExtraBase + 0x500000, {}},
                       {"mss32.dll", "mss32.dll", kExtraBase + 0x600000, {}},
-                      {"binkw32.dll", "binkw32.dll", kExtraBase + 0x700000, {}}};
+                      {"binkw32.dll", "binkw32.dll", kExtraBase + 0x700000, {}},
+                      // Miles plugins (MP3/OGG decoders, DSP filters): mss32 loads them by full path from System\Miles
+                      {"mssmp3.asi", "mssmp3.asi", kExtraBase + 0x780000, {}},
+                      {"mssogg.asi", "mssogg.asi", kExtraBase + 0x7b0000, {}},
+                      {"mssdsp.flt", "mssdsp.flt", kExtraBase + 0x7d0000, {}}};
 ExtraDll* ExtraByName(const std::string& n) {
     for (ExtraDll& e : g_extra) if (n == e.name) return &e;
     return nullptr;

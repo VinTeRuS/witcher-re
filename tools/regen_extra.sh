@@ -9,5 +9,5 @@ one() {
   n=0; for f in build/recomp/$i/*.c; do x=$(basename $f); if cmp -s $f $T/$x; then touch -r $T/$x $f; else n=$((n+1)); fi; done
   echo "$i: changed $n of $(ls build/recomp/$i/*.c | wc -l)"; rm -rf "$T"
 }
-for x in ${*:-d3dx9_35:0x10000000 msvcp80:0x10400000 commonlibs:0x10500000 mss32:0x10600000 binkw32:0x10700000}; do one $x; done
+for x in ${*:-d3dx9_35:0x10000000 msvcp80:0x10400000 commonlibs:0x10500000 mss32:0x10600000 binkw32:0x10700000 mssmp3:0x10780000 mssogg:0x107b0000 mssdsp:0x107d0000}; do one $x; done
 echo extras-done

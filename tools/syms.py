@@ -8,7 +8,8 @@ for l in subprocess.run(["nm", "-n", exe], capture_output=True, text=True).stdou
     if len(p) == 3 and p[1] in "tT": syms.append((int(p[0], 16), p[2]))
 addrs = [a for a, _ in syms]
 names = {}
-for f in ("functions.csv", "d3dx9_35/functions.csv", "msvcp80/functions.csv", "commonlibs/functions.csv", "mss32/functions.csv", "binkw32/functions.csv"):
+for f in ("functions.csv", "d3dx9_35/functions.csv", "msvcp80/functions.csv", "commonlibs/functions.csv", "mss32/functions.csv", "binkw32/functions.csv",
+          "mssmp3/functions.csv", "mssogg/functions.csv", "mssdsp/functions.csv"):
     for r in csv.reader(open(os.path.expanduser("~/witcher-re/re/" + f))):
         names[r[0]] = r[4]
 for a in sys.argv[1:]:

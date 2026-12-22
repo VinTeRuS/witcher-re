@@ -38,6 +38,7 @@ namespace native {
 
 SDL_Window* g_sdl_window = nullptr;
 uint32_t HostWindow();
+void SendWindowSize();  // user32.cpp
 void ClientSize(int* w, int* h);     // user32.cpp
 bool PresentRect(int* x, int* y, int* w, int* h);  // user32.cpp
 void SetClientSize(int w, int h);
@@ -405,6 +406,9 @@ void LockRectCommon(Ctx* c, void* object, uint32_t sub, HRESULT hr, const D3DLOC
                     const D3DSURFACE_DESC& desc, const RECT* rect, DWORD flags, uint32_t out, int args) {
     if (SUCCEEDED(hr)) {
         uint32_t size = uint32_t(lr.Pitch) * RectRows(desc, rect);
+        // A system memory texture is plain memory on Windows: writes through a read-only lock stick. The game decodes
+        // Bink frames into the plane buffers it locked read-only, so the shadow is copied back either way.
+        if (desc.Pool == D3DPOOL_SYSTEMMEM) flags &= ~DWORD(D3DLOCK_READONLY);
         W32(out, uint32_t(lr.Pitch));
         W32(out + 4, ShadowLock(object, sub, lr.pBits, size, flags));
     }
@@ -817,8 +821,10 @@ M(IDirect3D9, CreateDevice) {
                        "See app_process64_d3d9.log for the reason.");
     }
     if (OverrideModes()) SetClientSize(int(pp.BackBufferWidth), int(pp.BackBufferHeight));
+    const bool fullscreen = !R32(Arg(c, 5) + 32);
     ToGuest(pp, Arg(c, 5));
     W32(Arg(c, 6), Wrap(dev));
+    if (fullscreen) SendWindowSize();  // Direct3D resizes a fullscreen device's window
     Return(c, uint32_t(hr), 7);
 }
 M(IDirect3DDevice9, GetCreationParameters) {
@@ -860,7 +866,9 @@ M(IDirect3DDevice9, Reset) {
     Log("Reset %ux%u msaa %u/%u interval %u -> %08x", pp.BackBufferWidth, pp.BackBufferHeight, pp.MultiSampleType,
         pp.MultiSampleQuality, pp.PresentationInterval, uint32_t(hr));
     if (SUCCEEDED(hr) && OverrideModes()) SetClientSize(int(pp.BackBufferWidth), int(pp.BackBufferHeight));
+    const bool fullscreen = !R32(Arg(c, 1) + 32);
     ToGuest(pp, Arg(c, 1));
+    if (SUCCEEDED(hr) && fullscreen) SendWindowSize();  // as in CreateDevice
     Return(c, uint32_t(hr), 2);
 }
 // Setting shot=<frame>[,<frame>...] (WITCHERRE_SHOT): the back buffer of those presents is saved as shot_<frame>.ppm in

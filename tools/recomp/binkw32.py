@@ -6,3 +6,4 @@ IMAGE = os.path.join(os.environ.get("WITCHERRE_EXTRA_DIR", "~/witcher-re-data/ex
 FUNCTIONS_CSV = os.path.join(ROOT, "re", "binkw32", "functions.csv")
 EXTRA_FUNCTIONS = os.path.join(ROOT, "re", "binkw32", "extra_functions.txt")
 TABLE_SUFFIX = "_binkw32"
+INLINE_HELPERS = {0x18002100: "chkstk"}  # preferred-base address

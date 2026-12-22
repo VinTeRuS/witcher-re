@@ -19,7 +19,8 @@ extern const struct RecompTableEntry {
 } g_recomp_table[];
 extern const uint32_t g_recomp_count;
 // Extra images (kernel32.cpp g_extra); weak: the host also links while an image is not generated yet.
-#define EXTRA_IMAGES(X) X(d3dx9_35) X(msvcp80) X(commonlibs) X(mss32) X(binkw32)
+#define EXTRA_IMAGES(X) X(d3dx9_35) X(msvcp80) X(commonlibs) X(mss32) X(binkw32) \
+    X(mssmp3) X(mssogg) X(mssdsp)
 #define X(n) \
     extern const struct RecompTableEntry g_recomp_table_##n[] __attribute__((weak)); \
     extern const uint32_t g_recomp_count_##n __attribute__((weak));

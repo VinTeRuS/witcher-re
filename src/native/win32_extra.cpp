@@ -859,5 +859,42 @@ const ImportDef kWin32Extra[] = {
 #undef E
 ImportRegistrar g_win32_extra(kWin32Extra);
 
+// ---- ddraw: the game asks it only for the video memory size (0x813130) ----
+// One adapter; an IDirectDraw7 whose other methods are named thunks without a handler, so a use of them is reported.
+void dd_DirectDrawEnumerateExA(Ctx* c) {  // (callback(guid, description, name, context, monitor), context, flags)
+    static const uint32_t desc = GuestStrdup("Primary Display Driver"), name = GuestStrdup("\\\\.\\DISPLAY1");
+    GuestCall(Arg(c, 0), {0, desc, name, Arg(c, 1), 0});
+    Return(c, 0, 3);
+}
+void dd_DirectDrawCreateEx(Ctx* c) {  // (guid, out, iid, outer)
+    static const uint32_t obj = [] {
+        uint32_t vt = HeapAlloc(4 * 30), o = HeapAlloc(4);
+        for (uint32_t k = 0; k < 30; ++k) {
+            std::string n = k == 2 ? "Release" : k == 20 ? "SetCooperativeLevel" : k == 23 ? "GetAvailableVidMem" : "method" + std::to_string(k);
+            W32(vt + 4 * k, ImportThunk("ddraw.object", n.c_str()));
+        }
+        W32(o, vt);
+        return o;
+    }();
+    W32(Arg(c, 1), obj);
+    Return(c, 0, 4);
+}
+void dd_Release(Ctx* c) { Return(c, 0, 1); }
+void dd_SetCooperativeLevel(Ctx* c) { Return(c, 0, 3); }
+void dd_GetAvailableVidMem(Ctx* c) {  // (this, caps, total, free)
+    const uint32_t bytes = uint32_t(SettingInt("vram_mb", 512)) << 20;
+    if (Arg(c, 2)) W32(Arg(c, 2), bytes);
+    if (Arg(c, 3)) W32(Arg(c, 3), bytes);
+    Return(c, 0, 4);
+}
+const ImportDef kDDraw[] = {
+    {"ddraw.dll", "DirectDrawEnumerateExA", dd_DirectDrawEnumerateExA},
+    {"ddraw.dll", "DirectDrawCreateEx", dd_DirectDrawCreateEx},
+    {"ddraw.object", "Release", dd_Release},
+    {"ddraw.object", "SetCooperativeLevel", dd_SetCooperativeLevel},
+    {"ddraw.object", "GetAvailableVidMem", dd_GetAvailableVidMem},
+};
+ImportRegistrar g_ddraw(kDDraw);
+
 }  // namespace
 }  // namespace native
