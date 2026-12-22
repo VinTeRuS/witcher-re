@@ -104,6 +104,13 @@ void Seed() {
     user["textlanguage"] = sz(text.c_str());
     user["voicelanguage"] = sz(voice.c_str());
     Load();
+#ifdef __ANDROID__
+    // The port's "Resolution" setting is the game's video mode: it matches the client area (user32.cpp InitClientSize).
+    int w = 0, h = 0;
+    ClientSize(&w, &h);
+    user["videomodewidth"] = sz(std::to_string(w).c_str());
+    user["videomodeheight"] = sz(std::to_string(h).c_str());
+#endif
 }
 
 uint32_t OpenPath(uint32_t parent, const std::string& sub, bool create) {

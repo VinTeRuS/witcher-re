@@ -2,6 +2,7 @@
 // the host address space at kGuestBase (RECOMP_FLAT_MEMORY, RECOMP_GUEST_BASE): a guest address is an offset into it.
 #pragma once
 
+#include <functional>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -56,6 +57,15 @@ struct GuestThread {
 GuestThread* CurrentThread();
 // Creates the guest state for the calling host thread (main thread or a thread started by CreateThread).
 GuestThread* AttachThread(uint32_t stack_size);
+// A detached host thread with `stack` bytes of stack (thread.cpp): Android's default is about 1 MiB, too little for
+// the recompiled code's recursion.
+void StartBigThread(size_t stack, std::function<void()> fn);
+void ClientSize(int* w, int* h);  // user32.cpp
+void VulkanDriverConfirm();  // vulkan_driver.cpp
+#ifdef __ANDROID__
+void GameCursorPos(int* x, int* y);  // input.cpp
+void SetGameCursorPos(int x, int y);
+#endif
 // Hang diagnostics (watchdog.cpp): guest threads register themselves; the watchdog watches the frame counter.
 void RegisterGuestThread();
 

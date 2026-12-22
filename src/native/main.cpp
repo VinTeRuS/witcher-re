@@ -6,6 +6,7 @@
 #include <SDL2/SDL_main.h>  // Android: main() becomes SDL_main, called by SDLActivity
 #include <dirent.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <ucontext.h>
@@ -323,7 +324,28 @@ static void RedirectStderrToLogcat() {
 // was removed or changed does not start.
 constexpr const char* kCredit = "The Witcher Android port by VinTeRuS";
 
+static int RunGame(int argc, char** argv);
+
 int main(int argc, char** argv) {
+#ifdef __ANDROID__
+    // SDL_main runs on a Java thread with about 1 MiB of stack; the recompiled code recurses far deeper.
+    static int code = 0;
+    pthread_t engine;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64u << 20);
+    static std::pair<int, char**> args;
+    args = {argc, argv};
+    if (pthread_create(&engine, &attr, [](void*) -> void* { code = RunGame(args.first, args.second); return nullptr; }, nullptr) != 0)
+        return 1;
+    pthread_join(engine, nullptr);
+    return code;
+#else
+    return RunGame(argc, argv);
+#endif
+}
+
+static int RunGame(int argc, char** argv) {
 #ifdef __ANDROID__
     RedirectStderrToLogcat();
     setenv("DXVK_LOG_LEVEL", "info", 0);

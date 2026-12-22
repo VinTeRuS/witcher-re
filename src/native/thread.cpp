@@ -2,7 +2,9 @@
 // memory. Fibers get their own guest stack and host stack; SwitchToFiber swaps host stacks with a small context
 // switch (x86-64 and arm64; bionic has no swapcontext).
 
+#include <pthread.h>
 #include <atomic>
+#include <memory>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -231,6 +233,22 @@ void FiberDelete(uint32_t handle) {
 void FiberConvertToThread() {
     GuestThread* t = CurrentThread();
     SetCurrentFiber(t, nullptr);
+}
+
+void StartBigThread(size_t stack, std::function<void()> fn) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, stack);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    auto* f = new std::function<void()>(std::move(fn));
+    auto run = [](void* p) -> void* {
+        std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(p));
+        (*f)();
+        return nullptr;
+    };
+    if (pthread_create(&thread, &attr, run, f) != 0) Fatal("cannot start a thread with a %zu MiB stack", stack >> 20);
+    pthread_attr_destroy(&attr);
 }
 
 }  // namespace native

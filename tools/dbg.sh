@@ -5,7 +5,7 @@
 #   dbg.sh <command ...>         send one command (u32 A [N] | mem A N | str A | key NAME | click X Y | shot | ping)
 #   dbg.sh png                   screenshot -> $PNG (default /tmp/witcher-shot.png)
 SELF=$(readlink -f "$0")
-D=~/witcher-re-data/native_run
+D=${RUN:-$HOME/witcher-re-data/native_run}
 P=$D/dbg
 case "$1" in
 start)
@@ -20,7 +20,7 @@ start)
     "$SELF" ping
     ;;
 stop)
-    pkill -KILL -x witcher-native; rm -f $P.cmd $P.out; echo stopped
+    for p in $(pgrep -x witcher-native); do [ "$(readlink /proc/$p/cwd)" = "$(readlink -f "$D")" ] && kill -KILL $p; done; rm -f $P.cmd $P.out; echo stopped
     ;;
 png)
     "$SELF" shot >/dev/null

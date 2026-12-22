@@ -47,6 +47,8 @@ void ClientSize(int* w, int* h);     // user32.cpp
 bool PresentRect(int* x, int* y, int* w, int* h);  // user32.cpp
 void SetClientSize(int w, int h);
 
+void VulkanDriverCrashed();  // vulkan_driver.cpp
+
 namespace {
 
 struct MethodDef {
@@ -718,6 +720,7 @@ void x_Direct3DCreate9(Ctx* c) {
     RunSelfTest();
     IDirect3D9* d3d = Direct3DCreate9(Arg(c, 0));
     Log("Direct3DCreate9(%u) -> %p", Arg(c, 0), static_cast<void*>(d3d));
+    if (!d3d) VulkanDriverCrashed();  // the next start takes another driver or DXVK
     // GPUs without BC formats (Mali, PowerVR) get DXT textures decoded on the CPU; decode_dxt=1/0 forces it.
     if (d3d) {
         bool bc = SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE,
@@ -826,6 +829,7 @@ M(IDirect3D9, CreateDevice) {
         return;
     }
     if (FAILED(hr)) {
+        VulkanDriverCrashed();  // the next start takes another driver or DXVK
         StartupFailure("The graphics driver could not create the D3D9 device (DXVK on Vulkan). "
                        "See app_process64_d3d9.log for the reason.");
     }
@@ -1176,6 +1180,7 @@ M(IDirect3DQuery9, GetData) {
 
 void RtLog();
 void ApiLog(uint64_t frame);
+void VulkanDriverConfirm();  // vulkan_driver.cpp
 void GpuFrame(IDirect3DDevice9* dev, uint64_t frame);
 M(IDirect3DDevice9, Present) {
     ++g_present_count;
@@ -1191,6 +1196,7 @@ M(IDirect3DDevice9, Present) {
     RtLog();
     uint64_t frame = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;  // the watchdog's frame counter (main.cpp)
     ApiLog(frame);
+    if (frame == 300) VulkanDriverConfirm();  // the chosen Vulkan driver and DXVK work on this phone
     // ADPF: how long this frame's work took (from the end of the previous Present to now, before any pacing sleep).
     {
         static auto work_start = std::chrono::steady_clock::now();

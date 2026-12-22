@@ -600,6 +600,10 @@ uint32_t LoadExtraDll(const std::string& name) {
     if (!e) return 0;
     if (!e->img.base) {
         std::string path = ExtraDir() + "/" + e->file;
+        // Most of them ship with the game: System\ and System\Miles\ serve when the extra folder has no copy.
+        for (const char* dir : {"C:\\Game\\System\\", "C:\\Game\\System\\Miles\\"}) {
+            if (access(path.c_str(), R_OK) != 0) path = HostPath((std::string(dir) + e->file).c_str());
+        }
         if (!LoadImage(path.c_str(), &e->img, e->base)) Fatal("cannot load %s", path.c_str());
         Log("%s loaded at %08x, entry %08x", e->name, e->img.base, e->img.entry);
         GuestCall(e->img.entry, {e->img.base, 1, 0});  // DllMain(DLL_PROCESS_ATTACH)
@@ -696,7 +700,7 @@ K(CreateThread) {
     t->suspended = (flags & 4) != 0;  // CREATE_SUSPENDED
     uint32_t handle = NewHandle(t);
     std::atomic<uint32_t> id{0};
-    std::thread([t, stack, start, param, &id]() {
+    StartBigThread(16u << 20, [t, stack, start, param, &id]() {
         GuestThread* g = AttachThread(stack);
         tl_thread = t;
         t->host_tid = int(gettid());
@@ -711,7 +715,7 @@ K(CreateThread) {
         t->exit_code = code;
         t->done = true;
         t->Notify();
-    }).detach();
+    });
     while (!id.load()) std::this_thread::yield();
     if (tid_out) W32(tid_out, id.load());
     Return(c, handle, 6);

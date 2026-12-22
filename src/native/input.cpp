@@ -8,6 +8,9 @@
 //   WM_CHAR for typed text (UTF-16 units),
 //   WM_MOUSEMOVE..WM_MOUSEWHEEL (wParam = MK_* button state, lParam = y << 16 | x in client coordinates).
 #include <SDL2/SDL.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 #include <atomic>
 #include <vector>
@@ -121,12 +124,27 @@ uint32_t PackPoint(SDL_Window* w, int x, int y) {
 
 std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0}, g_mouse_dz{0};
 
+#ifdef __ANDROID__
+// The cursor the game sees, in client pixels (GetCursorPos / SetCursorPos, user32.cpp). SDL cannot warp a touch
+// screen's pointer, and window pixels differ from client pixels below the screen's own resolution.
+std::atomic<int32_t> g_cursor_x{0}, g_cursor_y{0};
+std::atomic<int64_t> g_recentred_ms{0};  // last SetCursorPos: the game is in mouse look
+
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void SetCursor(uint32_t packed) {
+    g_cursor_x = int16_t(packed & 0xffff);
+    g_cursor_y = int16_t(packed >> 16);
+}
+#endif
+
 // The engine accelerates its cursor with the speed of the mouse, so a touch that jumps across the screen would land
 // anywhere: with mouse_step set (Android) a jump is fed in small steps, one per DirectInput read, at a speed with
 // constant gain.
 int MouseStep() {
 #ifdef __ANDROID__
-    static const int step = SettingInt("mouse_step", 28);
+    static const int step = SettingInt("mouse_step", 0);
 #else
     static const int step = SettingInt("mouse_step", 0);
 #endif
@@ -330,15 +348,20 @@ void ForwardInput(const SDL_Event& e) {
             break;
         }
         case SDL_MOUSEMOTION:
+#ifdef __ANDROID__
+            // A touch places the cursor; it is not mouse movement (camera drags come through nativeCameraDrag).
+            if (w) {
+                uint32_t p = PackPoint(w, e.motion.x, e.motion.y);
+                SetCursor(p);
+                Mouse(kWmMouseMove, ButtonState(), p);
+            }
+            break;
+#endif
             MouseMoved();
             {   // The engine's cursor follows DirectInput deltas, not window messages, and moves by a fixed fraction of
                 // them (about 0.4 client pixels per delta pixel at 1200x540): feed deltas in client pixels, divided
                 // by that gain, so the cursor lands where the finger is (setting mouse_gain, 0 = raw deltas).
-                #ifdef __ANDROID__
-                static const double gain = SettingInt("mouse_gain_pct", 100) / 100.0;
-#else
-                static const double gain = SettingInt("mouse_gain_pct", 0) / 100.0;
-#endif
+                                static const double gain = SettingInt("mouse_gain_pct", 0) / 100.0;
                 static double rx = 0, ry = 0;
                 int ww = 1, wh = 1, cw = 1, ch = 1;
                 if (w) SDL_GetWindowSize(w, &ww, &wh);
@@ -361,7 +384,12 @@ void ForwardInput(const SDL_Event& e) {
                            : e.button.button == SDL_BUTTON_RIGHT ? (down ? kWmRButtonDown : kWmRButtonUp)
                            : e.button.button == SDL_BUTTON_MIDDLE ? (down ? kWmMButtonDown : kWmMButtonUp)
                                                                   : 0;
+#ifdef __ANDROID__
+            // a button keeps the cursor where it is (nativeCameraDrag may have moved it since SDL's last position)
+            if (msg) Mouse(msg, ButtonState(), uint32_t(g_cursor_y) << 16 | uint32_t(g_cursor_x));
+#else
             if (msg && w) Mouse(msg, ButtonState(), PackPoint(w, e.button.x, e.button.y));
+#endif
             break;
         }
         case SDL_MOUSEWHEEL: {
@@ -386,4 +414,35 @@ void InjectKey(SDL_Scancode sc, bool down) {
     ForwardInput(e);
 }
 
+#ifdef __ANDROID__
+void GameCursorPos(int* x, int* y) {
+    *x = g_cursor_x;
+    *y = g_cursor_y;
+}
+void SetGameCursorPos(int x, int y) {
+    g_cursor_x = x;
+    g_cursor_y = y;
+    g_recentred_ms = NowMs();
+}
+#endif
+
 }  // namespace native
+
+#ifdef __ANDROID__
+// A camera drag, in client-pixel units: relative mouse movement for DirectInput and for the cursor position.
+extern "C" JNIEXPORT void JNICALL Java_com_witcherre_game_TouchControls_nativeCameraDrag(JNIEnv*, jclass, jint dx, jint dy) {
+    using namespace native;
+    int cw = 1, ch = 1;
+    ClientSize(&cw, &ch);
+    int x = std::max(0, std::min(cw - 1, g_cursor_x + dx)), y = std::max(0, std::min(ch - 1, g_cursor_y + dy));
+    g_cursor_x = x;
+    g_cursor_y = y;
+    g_mouse_dx += dx;
+    g_mouse_dy += dy;
+    PostWindowMessage(kWmMouseMove, ButtonState(), uint32_t(y) << 16 | uint32_t(x));
+}
+// Mouse look: the game keeps putting the cursor back, so a tap must click without moving it first.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_witcherre_game_TouchControls_nativeMouseLook(JNIEnv*, jclass) {
+    return native::NowMs() - native::g_recentred_ms < 300;
+}
+#endif
