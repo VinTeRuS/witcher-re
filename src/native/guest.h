@@ -62,10 +62,15 @@ GuestThread* AttachThread(uint32_t stack_size);
 void StartBigThread(size_t stack, std::function<void()> fn);
 void ClientSize(int* w, int* h);  // user32.cpp
 void VulkanDriverConfirm();  // vulkan_driver.cpp
-#ifdef __ANDROID__
-void GameCursorPos(int* x, int* y);  // input.cpp
-void SetGameCursorPos(int x, int y);
-#endif
+// Touch (input.cpp); the first two return false without a touch screen.
+bool GameCursorPos(int* x, int* y);
+bool SetGameCursorPos(int x, int y);
+void TouchDrag(int dx, int dy);
+bool TouchMode();  // input.cpp: Android, or WITCHERRE_TOUCH=1 on the desktop
+bool TouchLook();
+void TouchButton(int button, bool down);
+void TouchPoint(int x, int y);
+void PumpTouch();
 // Hang diagnostics (watchdog.cpp): guest threads register themselves; the watchdog watches the frame counter.
 void RegisterGuestThread();
 

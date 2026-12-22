@@ -15,6 +15,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <SDL2/SDL.h>
 #include <adrenotools/driver.h>
 #include <vulkan/vulkan.h>
 
@@ -372,6 +373,15 @@ void SelectVulkanDriver() {
     const char* order[] = {"libvulkan_freedreno.so", "libvulkan_freedreno_next.so"};
     for (const char* file : a8 ? std::vector<const char*>(order_a8, order_a8 + 3) : std::vector<const char*>(order, order + 2)) {
         if (adreno && access((hooks + file).c_str(), F_OK) == 0) drivers.push_back({hooks, hooks, file, false});
+    }
+    // Mesa (Turnip, PanVK) keeps compiled shaders on disk, but finds no folder for them in an app: HOME and
+    // XDG_CACHE_HOME are not set. Internal storage: the external files folder can be a slow FUSE mount. The limit
+    // replaces Mesa's 1 GB. A Mesa build may have the cache off by default, hence the explicit "false".
+    if (const char* internal = SDL_AndroidGetInternalStoragePath()) {
+        setenv("MESA_SHADER_CACHE_DIR", internal, 0);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "256M", 0);
+        setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
+        Log("vulkan: Mesa shader cache in %s", getenv("MESA_SHADER_CACHE_DIR"));
     }
     PFN_vkGetInstanceProcAddr gipa = nullptr;
     std::string device;

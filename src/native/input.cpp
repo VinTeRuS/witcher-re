@@ -8,20 +8,27 @@
 //   WM_CHAR for typed text (UTF-16 units),
 //   WM_MOUSEMOVE..WM_MOUSEWHEEL (wParam = MK_* button state, lParam = y << 16 | x in client coordinates).
 #include <SDL2/SDL.h>
-#ifdef __ANDROID__
-#include <jni.h>
-#endif
-
 #include <atomic>
 #include <vector>
 
 #include "guest.h"
 
 namespace native {
+extern SDL_Window* g_sdl_window;  // d3d9.cpp
+extern std::atomic<uint64_t> g_frames;    // d3d9.cpp
 bool PresentRect(int* x, int* y, int* w, int* h);  // user32.cpp
 
 void ClientSize(int* w, int* h);  // user32.cpp
 void PostWindowMessage(uint32_t msg, uint32_t wparam, uint32_t lparam);  // user32.cpp: to the main window
+
+bool TouchMode() {
+#ifdef __ANDROID__
+    return true;
+#else
+    static const bool on = SettingInt("touch", 0) != 0;
+    return on;
+#endif
+}
 
 namespace {
 
@@ -124,7 +131,7 @@ uint32_t PackPoint(SDL_Window* w, int x, int y) {
 
 std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0}, g_mouse_dz{0};
 
-#ifdef __ANDROID__
+// Touch screens (WITCHERRE_TOUCH=1 tests this on a desktop, see "touch" in debug.cpp).
 // The cursor the game sees, in client pixels (GetCursorPos / SetCursorPos, user32.cpp). SDL cannot warp a touch
 // screen's pointer, and window pixels differ from client pixels below the screen's own resolution.
 std::atomic<int32_t> g_cursor_x{0}, g_cursor_y{0};
@@ -137,7 +144,7 @@ void SetCursor(uint32_t packed) {
     g_cursor_x = int16_t(packed & 0xffff);
     g_cursor_y = int16_t(packed >> 16);
 }
-#endif
+uint32_t CursorPacked() { return uint32_t(g_cursor_y) << 16 | uint32_t(g_cursor_x & 0xffff); }
 
 // The engine accelerates its cursor with the speed of the mouse, so a touch that jumps across the screen would land
 // anywhere: with mouse_step set (Android) a jump is fed in small steps, one per DirectInput read, at a speed with
@@ -155,6 +162,13 @@ int MouseStep() {
 std::mutex g_btn_mutex;
 std::deque<std::array<uint32_t, 3>> g_btn_queue;
 std::chrono::steady_clock::time_point g_last_press, g_last_motion;
+uint64_t g_press_frame = 0, g_motion_frame = 0;
+
+// The game polls the mouse once a frame: at least `ms` and three frames (a slow phone), or 0.5 s when nothing is drawn.
+bool Waited(std::chrono::steady_clock::time_point since, uint64_t frame, int ms) {
+    auto t = std::chrono::steady_clock::now() - since;
+    return t >= std::chrono::milliseconds(ms) && (g_frames.load() - frame >= 3 || t >= std::chrono::milliseconds(500));
+}
 
 uint32_t ButtonBit(uint32_t msg) {
     return msg == kWmLButtonDown || msg == kWmLButtonUp ? 1u : msg == kWmRButtonDown || msg == kWmRButtonUp ? 2u
@@ -169,16 +183,24 @@ void Deliver(uint32_t msg, uint32_t lparam) {
     PostWindowMessage(msg, ButtonState(), lparam);
 }
 
+// A finger lands and presses in one instant. Not while a press waits: a drag must not hold it back.
+void TouchMoved() {
+    std::lock_guard<std::mutex> l(g_btn_mutex);
+    if (!g_btn_queue.empty()) return;
+    g_last_motion = std::chrono::steady_clock::now();
+    g_motion_frame = g_frames.load();
+}
+
 void FlushButtons() {
     std::lock_guard<std::mutex> l(g_btn_mutex);
     while (!g_btn_queue.empty()) {
         auto m = g_btn_queue.front();
         // A press and its release in the same instant would never be seen by a game that polls the buttons per frame.
         bool release = IsRelease(m[0]);
-        if (release && std::chrono::steady_clock::now() - g_last_press < std::chrono::milliseconds(120)) break;
+        if (release && !Waited(g_last_press, g_press_frame, 120)) break;
         // The game finds what is under the cursor a frame after it moves: a press has to come after that.
-        if (!release && std::chrono::steady_clock::now() - g_last_motion < std::chrono::milliseconds(70)) break;
-        if (!release) g_last_press = std::chrono::steady_clock::now();
+        if (!release && !Waited(g_last_motion, g_motion_frame, 70)) break;
+        if (!release) g_last_press = std::chrono::steady_clock::now(), g_press_frame = g_frames.load();
         g_btn_queue.pop_front();
         Deliver(m[0], m[2]);
     }
@@ -189,7 +211,7 @@ void Mouse(uint32_t msg, uint32_t wparam, uint32_t lparam) {
         PostWindowMessage(msg, wparam, lparam);
         return;
     }
-    if (MouseStep() <= 0) {
+    if (MouseStep() <= 0 && !TouchMode()) {
         Deliver(msg, lparam);
         return;
     }
@@ -348,20 +370,21 @@ void ForwardInput(const SDL_Event& e) {
             break;
         }
         case SDL_MOUSEMOTION:
-#ifdef __ANDROID__
-            // A touch places the cursor; it is not mouse movement (camera drags come through nativeCameraDrag).
-            if (w) {
-                uint32_t p = PackPoint(w, e.motion.x, e.motion.y);
-                SetCursor(p);
-                Mouse(kWmMouseMove, ButtonState(), p);
+            // A touch places the cursor; it is not mouse movement (camera drags come through TouchDrag).
+            if (TouchMode()) {
+                if (w) {
+                    uint32_t p = PackPoint(w, e.motion.x, e.motion.y);
+                    SetCursor(p);
+                    TouchMoved();
+                    Mouse(kWmMouseMove, ButtonState(), p);
+                }
+                break;
             }
-            break;
-#endif
             MouseMoved();
             {   // The engine's cursor follows DirectInput deltas, not window messages, and moves by a fixed fraction of
                 // them (about 0.4 client pixels per delta pixel at 1200x540): feed deltas in client pixels, divided
                 // by that gain, so the cursor lands where the finger is (setting mouse_gain, 0 = raw deltas).
-                                static const double gain = SettingInt("mouse_gain_pct", 0) / 100.0;
+                static const double gain = SettingInt("mouse_gain_pct", 0) / 100.0;
                 static double rx = 0, ry = 0;
                 int ww = 1, wh = 1, cw = 1, ch = 1;
                 if (w) SDL_GetWindowSize(w, &ww, &wh);
@@ -384,12 +407,9 @@ void ForwardInput(const SDL_Event& e) {
                            : e.button.button == SDL_BUTTON_RIGHT ? (down ? kWmRButtonDown : kWmRButtonUp)
                            : e.button.button == SDL_BUTTON_MIDDLE ? (down ? kWmMButtonDown : kWmMButtonUp)
                                                                   : 0;
-#ifdef __ANDROID__
-            // a button keeps the cursor where it is (nativeCameraDrag may have moved it since SDL's last position)
-            if (msg) Mouse(msg, ButtonState(), uint32_t(g_cursor_y) << 16 | uint32_t(g_cursor_x));
-#else
-            if (msg && w) Mouse(msg, ButtonState(), PackPoint(w, e.button.x, e.button.y));
-#endif
+            // touch: a button keeps the cursor where it is (TouchDrag may have moved it since SDL's last position)
+            if (msg && TouchMode()) Mouse(msg, ButtonState(), CursorPacked());
+            else if (msg && w) Mouse(msg, ButtonState(), PackPoint(w, e.button.x, e.button.y));
             break;
         }
         case SDL_MOUSEWHEEL: {
@@ -414,35 +434,60 @@ void InjectKey(SDL_Scancode sc, bool down) {
     ForwardInput(e);
 }
 
-#ifdef __ANDROID__
-void GameCursorPos(int* x, int* y) {
+bool GameCursorPos(int* x, int* y) {
+    if (!TouchMode()) return false;
     *x = g_cursor_x;
     *y = g_cursor_y;
+    return true;
 }
-void SetGameCursorPos(int x, int y) {
+bool SetGameCursorPos(int x, int y) {
+    if (!TouchMode()) return false;
     g_cursor_x = x;
     g_cursor_y = y;
     g_recentred_ms = NowMs();
+    return true;
 }
-#endif
+
+// ---- the touch overlay (TouchControls.java) ----
+// A camera drag, in client-pixel units: relative mouse movement for DirectInput and for the cursor position.
+void TouchDrag(int dx, int dy) {
+    int cw = 1, ch = 1;
+    ClientSize(&cw, &ch);
+    g_cursor_x = std::max(0, std::min(cw - 1, g_cursor_x + dx));
+    g_cursor_y = std::max(0, std::min(ch - 1, g_cursor_y + dy));
+    g_mouse_dx += dx;
+    g_mouse_dy += dy;
+    PostWindowMessage(kWmMouseMove, ButtonState(), CursorPacked());
+}
+// Mouse look: the game keeps putting the cursor back. Otherwise it shows a cursor (menus, inventory, dialogue).
+bool TouchLook() { return NowMs() - g_recentred_ms < 300; }
+// 1 left, 2 right, where the cursor is.
+void TouchButton(int button, bool down) {
+    Mouse(button == 2 ? (down ? kWmRButtonDown : kWmRButtonUp) : (down ? kWmLButtonDown : kWmLButtonUp), 0, CursorPacked());
+}
+// Places the cursor at window pixels without pressing anything.
+void TouchPoint(int x, int y) {
+    SetCursor(PackPoint(g_sdl_window, x, y));
+    TouchMoved();
+    PostWindowMessage(kWmMouseMove, ButtonState(), CursorPacked());
+}
+std::atomic<int> g_text_request{-1};
+// Once per event pump. Soft keyboard: SDL's text input calls have to come from the event thread.
+void PumpTouch() {
+    if (TouchMode()) FlushButtons();  // presses that wait for the cursor
+    int r = g_text_request.exchange(-1);
+    if (r == 1) SDL_StartTextInput();
+    else if (r == 0) SDL_StopTextInput();
+}
 
 }  // namespace native
 
 #ifdef __ANDROID__
-// A camera drag, in client-pixel units: relative mouse movement for DirectInput and for the cursor position.
-extern "C" JNIEXPORT void JNICALL Java_com_witcherre_game_TouchControls_nativeCameraDrag(JNIEnv*, jclass, jint dx, jint dy) {
-    using namespace native;
-    int cw = 1, ch = 1;
-    ClientSize(&cw, &ch);
-    int x = std::max(0, std::min(cw - 1, g_cursor_x + dx)), y = std::max(0, std::min(ch - 1, g_cursor_y + dy));
-    g_cursor_x = x;
-    g_cursor_y = y;
-    g_mouse_dx += dx;
-    g_mouse_dy += dy;
-    PostWindowMessage(kWmMouseMove, ButtonState(), uint32_t(y) << 16 | uint32_t(x));
-}
-// Mouse look: the game keeps putting the cursor back, so a tap must click without moving it first.
-extern "C" JNIEXPORT jboolean JNICALL Java_com_witcherre_game_TouchControls_nativeMouseLook(JNIEnv*, jclass) {
-    return native::NowMs() - native::g_recentred_ms < 300;
-}
+#include <jni.h>
+#define TOUCH(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_witcherre_game_TouchControls_##name
+TOUCH(void, nativeCameraDrag)(JNIEnv*, jclass, jint dx, jint dy) { native::TouchDrag(dx, dy); }
+TOUCH(jboolean, nativeMouseLook)(JNIEnv*, jclass) { return native::TouchLook(); }
+TOUCH(void, nativeMouse)(JNIEnv*, jclass, jint button, jboolean down) { native::TouchButton(button, down); }
+TOUCH(void, nativePoint)(JNIEnv*, jclass, jint x, jint y) { native::TouchPoint(x, y); }
+TOUCH(void, nativeTextInput)(JNIEnv*, jclass, jboolean on) { native::g_text_request = on ? 1 : 0; }
 #endif

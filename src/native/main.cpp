@@ -418,7 +418,8 @@ static int RunGame(int argc, char** argv) {
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0) Fatal("SDL_Init: %s", SDL_GetError());
     // The window exists before the game asks for one: CreateWindowExW hands out this one (user32.cpp).
-    g_sdl_window = SDL_CreateWindow("The Witcher - port by VinTeRuS", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+    g_sdl_window = SDL_CreateWindow("The Witcher - port by VinTeRuS", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                    SettingInt("window_width", 1280), 720,  // 1600 = a 20:9 phone, for desktop tests
                                     SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE
 #ifdef __ANDROID__
                                         | SDL_WINDOW_FULLSCREEN

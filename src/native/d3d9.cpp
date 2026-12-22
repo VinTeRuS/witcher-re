@@ -482,7 +482,9 @@ const TexAdapt* AdaptOf(void* host) {
 TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format) {
     if (g_skip_mips < 0) {
 #ifdef __ANDROID__
-        g_skip_mips = SettingInt("texture_skip_mips", 2);  // Mali decodes DXT: memory, not quality, decides here
+        // Decoded DXT (Mali) takes about 820 MB at full size: phones with 8 GB keep every texture as it is.
+        const long long mib = (long long)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE) >> 20;
+        g_skip_mips = SettingInt("texture_skip_mips", mib >= 7000 ? 0 : mib >= 5000 ? 1 : 2);
 #else
         g_skip_mips = SettingInt("texture_skip_mips", 0);
 #endif
@@ -682,15 +684,11 @@ void AdaptDesc(const TexAdapt& a, UINT level, D3DSURFACE_DESC* d) {
 
 
 // ---- display modes ----
-// With override_modes (default on Android) the engine sees modes of the render resolution instead of the screen's:
+// With override_modes (default on a phone) the engine sees modes of the render resolution instead of the screen's:
 // the render size (render_height) first, then 540p/720p/900p/1080p at the screen's aspect ratio. Its default
 // fullscreen choice, the back buffer and the window client area then agree, and touch coordinates map 1:1.
 bool OverrideModes() {
-#ifdef __ANDROID__
-    static const bool on = SettingInt("override_modes", 1) != 0;
-#else
-    static const bool on = SettingInt("override_modes", 0) != 0;
-#endif
+    static const bool on = SettingInt("override_modes", TouchMode()) != 0;
     return on;
 }
 

@@ -1,0 +1,553 @@
+diff --git a/src/d3d9/d3d9_format_helpers.cpp b/src/d3d9/d3d9_format_helpers.cpp
+index f4220d6f..6c7eee5b 100644
+--- a/src/d3d9/d3d9_format_helpers.cpp
++++ b/src/d3d9/d3d9_format_helpers.cpp
+@@ -245,7 +245,7 @@ namespace dxvk {
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+     VkResult vr = vk->vkCreateComputePipelines(vk->device(),
+-      VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
++      vk->pipelineCache, 1, &pipelineInfo, nullptr, &pipeline);
+ 
+     vk->vkDestroyShaderModule(vk->device(), pipelineInfo.stage.module, nullptr);
+ 
+diff --git a/src/dxvk/dxvk_compute.cpp b/src/dxvk/dxvk_compute.cpp
+index 56087279..b2b5a158 100644
+--- a/src/dxvk/dxvk_compute.cpp
++++ b/src/dxvk/dxvk_compute.cpp
+@@ -117,7 +117,7 @@ namespace dxvk {
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+     VkResult vr = vk->vkCreateComputePipelines(vk->device(),
+-          VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++          vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS) {
+       Logger::err(str::format("DxvkComputePipeline: Failed to compile pipeline: ", vr));
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index 86c789dd..0d8fd43e 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -18,6 +18,7 @@ namespace dxvk {
+     m_features          (features),
+     m_properties        (adapter->devicePropertiesExt()),
+     m_perfHints         (getPerfHints()),
++    m_pipelineCache     (vkd, m_properties.core.properties),
+     m_objects           (this),
+     m_submissionQueue   (this, queueCallback) {
+ 
+diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
+index 219655fa..828c0953 100644
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -13,6 +13,7 @@
+ #include "dxvk_memory.h"
+ #include "dxvk_meta_clear.h"
+ #include "dxvk_objects.h"
++#include "dxvk_pipecache.h"
+ #include "dxvk_options.h"
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_presenter.h"
+@@ -591,6 +592,7 @@ namespace dxvk {
+     DxvkDeviceInfo              m_properties;
+     
+     DxvkDevicePerfHints         m_perfHints;
++    DxvkPipelineCache           m_pipelineCache;
+     DxvkObjects                 m_objects;
+ 
+     sync::Spinlock              m_statLock;
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index ec6b2147..4da59b57 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -187,7 +187,7 @@ namespace dxvk {
+     info.basePipelineIndex    = -1;
+ 
+     VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(),
+-      VK_NULL_HANDLE, 1, &info, nullptr, &m_pipeline);
++      vk->pipelineCache, 1, &info, nullptr, &m_pipeline);
+ 
+     if (vr)
+       throw DxvkError("Failed to create vertex input pipeline library");
+@@ -461,7 +461,7 @@ namespace dxvk {
+     info.basePipelineIndex    = -1;
+ 
+     VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(),
+-      VK_NULL_HANDLE, 1, &info, nullptr, &m_pipeline);
++      vk->pipelineCache, 1, &info, nullptr, &m_pipeline);
+ 
+     if (vr)
+       throw DxvkError("Failed to create vertex input pipeline library");
+@@ -1279,7 +1279,7 @@ namespace dxvk {
+     info.basePipelineIndex  = -1;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr && vr != VK_PIPELINE_COMPILE_REQUIRED_EXT)
+       Logger::err(str::format("DxvkGraphicsPipeline: Failed to create base pipeline: ", vr));
+@@ -1352,7 +1352,7 @@ namespace dxvk {
+       info.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS) {
+       Logger::err(str::format("DxvkGraphicsPipeline: Failed to compile pipeline: ", vr));
+diff --git a/src/dxvk/dxvk_meta_blit.cpp b/src/dxvk/dxvk_meta_blit.cpp
+index f439774c..70b43bec 100644
+--- a/src/dxvk/dxvk_meta_blit.cpp
++++ b/src/dxvk/dxvk_meta_blit.cpp
+@@ -203,7 +203,7 @@ namespace dxvk {
+     info.basePipelineIndex      = -1;
+     
+     VkPipeline result = VK_NULL_HANDLE;
+-    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(), VK_NULL_HANDLE, 1, &info, nullptr, &result) != VK_SUCCESS)
++    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(), m_vkd->pipelineCache, 1, &info, nullptr, &result) != VK_SUCCESS)
+       throw DxvkError("DxvkMetaBlitObjects: Failed to create graphics pipeline");
+     return result;
+   }
+diff --git a/src/dxvk/dxvk_meta_clear.cpp b/src/dxvk/dxvk_meta_clear.cpp
+index e6b2fc36..f1723dcb 100644
+--- a/src/dxvk/dxvk_meta_clear.cpp
++++ b/src/dxvk/dxvk_meta_clear.cpp
+@@ -174,7 +174,7 @@ namespace dxvk {
+     VkPipeline result = VK_NULL_HANDLE;
+     
+     const VkResult status = m_vkd->vkCreateComputePipelines(
+-      m_vkd->device(), VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &result);
++      m_vkd->device(), m_vkd->pipelineCache, 1, &pipeInfo, nullptr, &result);
+     
+     m_vkd->vkDestroyShaderModule(m_vkd->device(), shaderModule, nullptr);
+     
+diff --git a/src/dxvk/dxvk_meta_copy.cpp b/src/dxvk/dxvk_meta_copy.cpp
+index 6ad569d4..1d28f3f5 100644
+--- a/src/dxvk/dxvk_meta_copy.cpp
++++ b/src/dxvk/dxvk_meta_copy.cpp
+@@ -316,7 +316,7 @@ namespace dxvk {
+     pipelineInfo.stage.pName = "main";
+     pipelineInfo.basePipelineIndex = -1;
+ 
+-    if (m_vkd->vkCreateComputePipelines(m_vkd->device(), VK_NULL_HANDLE,
++    if (m_vkd->vkCreateComputePipelines(m_vkd->device(), m_vkd->pipelineCache,
+         1, &pipelineInfo, nullptr, &pipeline.pipeHandle) != VK_SUCCESS)
+       throw DxvkError("DxvkMetaCopyObjects: Failed to create compute pipeline");
+ 
+@@ -507,7 +507,7 @@ namespace dxvk {
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+     VkResult vr = m_vkd->vkCreateGraphicsPipelines(m_vkd->device(),
+-      VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++      m_vkd->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS)
+       throw DxvkError(str::format("DxvkMetaCopyObjects: Failed to create graphics pipeline: ", vr));
+@@ -583,7 +583,7 @@ namespace dxvk {
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+     VkResult vr = m_vkd->vkCreateComputePipelines(m_vkd->device(),
+-      VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++      m_vkd->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS)
+       throw DxvkError(str::format("DxvkMetaCopyObjects: Failed to create compute pipeline", vr));
+@@ -756,7 +756,7 @@ namespace dxvk {
+     info.basePipelineIndex      = -1;
+     
+     VkPipeline result = VK_NULL_HANDLE;
+-    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(), VK_NULL_HANDLE, 1, &info, nullptr, &result) != VK_SUCCESS)
++    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(), m_vkd->pipelineCache, 1, &info, nullptr, &result) != VK_SUCCESS)
+       throw DxvkError("DxvkMetaCopyObjects: Failed to create graphics pipeline");
+     return result;
+   }
+diff --git a/src/dxvk/dxvk_meta_resolve.cpp b/src/dxvk/dxvk_meta_resolve.cpp
+index 7362dc4c..be57cdbf 100644
+--- a/src/dxvk/dxvk_meta_resolve.cpp
++++ b/src/dxvk/dxvk_meta_resolve.cpp
+@@ -300,7 +300,7 @@ namespace dxvk {
+     info.basePipelineIndex      = -1;
+     
+     VkPipeline result = VK_NULL_HANDLE;
+-    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(), VK_NULL_HANDLE, 1, &info, nullptr, &result) != VK_SUCCESS)
++    if (m_vkd->vkCreateGraphicsPipelines(m_vkd->device(), m_vkd->pipelineCache, 1, &info, nullptr, &result) != VK_SUCCESS)
+       throw DxvkError("DxvkMetaCopyObjects: Failed to create graphics pipeline");
+     return result;
+   }
+diff --git a/src/dxvk/dxvk_pipecache.cpp b/src/dxvk/dxvk_pipecache.cpp
+new file mode 100644
+index 00000000..6655fd91
+--- /dev/null
++++ b/src/dxvk/dxvk_pipecache.cpp
+@@ -0,0 +1,178 @@
++#include <chrono>
++#include <cstddef>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++
++#include "dxvk_pipecache.h"
++
++#include "../util/util_env.h"
++
++namespace dxvk {
++
++  constexpr auto SaveInterval = std::chrono::seconds(10);
++
++
++  DxvkPipelineCache::DxvkPipelineCache(
++    const Rc<vk::DeviceFn>&           vkd,
++    const VkPhysicalDeviceProperties& properties)
++  : m_vkd(vkd) {
++    if (env::getEnvVar("DXVK_PIPELINE_CACHE") == "0")
++      return;
++
++    std::memcpy(m_header.magic, "DXVKPLC1", sizeof(m_header.magic));
++    m_header.vendorId       = properties.vendorID;
++    m_header.deviceId       = properties.deviceID;
++    m_header.driverVersion  = properties.driverVersion;
++    std::memcpy(m_header.uuid, properties.pipelineCacheUUID, VK_UUID_SIZE);
++
++    m_path = env::getEnvVar("DXVK_STATE_CACHE_PATH");
++
++    if (!m_path.empty() && m_path.back() != '/')
++      m_path += '/';
++
++    m_path += env::getExeBaseName() + ".dxvk-pipeline-cache";
++
++    std::vector<char> data = load();
++
++    VkPipelineCacheCreateInfo info = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
++    info.initialDataSize  = data.size();
++    info.pInitialData     = data.data();
++
++    // Hide the file while the driver parses it, so that a driver
++    // which crashes on it does not crash again on the next start
++    std::error_code ec;
++    std::string hidden = m_path + ".loading";
++
++    if (!data.empty())
++      std::filesystem::rename(m_path, hidden, ec);
++
++    VkResult vr = m_vkd->vkCreatePipelineCache(m_vkd->device(), &info, nullptr, &m_handle);
++
++    if (vr == VK_SUCCESS && !data.empty()) {
++      std::filesystem::rename(hidden, m_path, ec);
++
++      // Less than the file's size if the driver rejected the data
++      m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &m_savedSize, nullptr);
++    } else if (vr != VK_SUCCESS) {
++      info.initialDataSize  = 0;
++      info.pInitialData     = nullptr;
++      vr = m_vkd->vkCreatePipelineCache(m_vkd->device(), &info, nullptr, &m_handle);
++    }
++
++    if (vr != VK_SUCCESS) {
++      Logger::warn(str::format("DXVK: Failed to create pipeline cache: ", vr));
++      m_handle = VK_NULL_HANDLE;
++      return;
++    }
++
++    Logger::info(str::format("DXVK: Pipeline cache: ", m_savedSize, " bytes loaded from ", m_path));
++
++    m_vkd->pipelineCache = m_handle;
++
++    // Not a low-priority thread: vkGetPipelineCacheData may hold a
++    // lock that threads need in order to create pipelines
++    m_thread = dxvk::thread([this] { runSaver(); });
++  }
++
++
++  DxvkPipelineCache::~DxvkPipelineCache() {
++    if (m_thread.joinable()) {
++      { std::unique_lock lock(m_mutex);
++        m_stop = true;
++        m_cond.notify_one();
++      }
++
++      m_thread.join();
++    }
++
++    m_vkd->pipelineCache = VK_NULL_HANDLE;
++    m_vkd->vkDestroyPipelineCache(m_vkd->device(), m_handle, nullptr);
++  }
++
++
++  std::vector<char> DxvkPipelineCache::load() const {
++    std::ifstream file(m_path, std::ios::binary | std::ios::ate);
++
++    if (!file)
++      return { };
++
++    const uint64_t fileSize = uint64_t(file.tellg());
++    file.seekg(0);
++
++    FileHeader header = { };
++
++    if (fileSize <= sizeof(header) || !file.read(reinterpret_cast<char*>(&header), sizeof(header))
++     || std::memcmp(&header, &m_header, offsetof(FileHeader, checksum))
++     || header.dataSize != fileSize - sizeof(header)) {
++      Logger::warn("DXVK: Pipeline cache file is damaged or from another driver, ignoring it");
++      return { };
++    }
++
++    std::vector<char> data(header.dataSize);
++
++    if (!file.read(data.data(), data.size())
++     || Sha1Hash::compute(data.data(), data.size()) != header.checksum) {
++      Logger::warn("DXVK: Pipeline cache file is damaged, ignoring it");
++      return { };
++    }
++
++    return data;
++  }
++
++
++  void DxvkPipelineCache::save() {
++    size_t size = 0;
++
++    if (m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &size, nullptr) != VK_SUCCESS
++     || !size || size == m_savedSize)
++      return;
++
++    // The cache may grow between the two calls. The data is valid but
++    // incomplete then, and the next save picks up the rest.
++    std::vector<char> data(size);
++
++    if (m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &size, data.data()) < 0 || !size)
++      return;
++
++    FileHeader header = m_header;
++    header.dataSize = size;
++    header.checksum = Sha1Hash::compute(data.data(), size);
++
++    std::string temp = m_path + ".tmp";
++    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
++    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
++    file.write(data.data(), size);
++    file.close();
++
++    std::error_code ec;
++
++    if (file)
++      std::filesystem::rename(temp, m_path, ec);
++
++    if (!file || ec) {
++      Logger::warn("DXVK: Failed to write pipeline cache file");
++      std::filesystem::remove(temp, ec);
++      return;
++    }
++
++    m_savedSize = size;
++    Logger::debug(str::format("DXVK: Pipeline cache: ", size, " bytes saved"));
++  }
++
++
++  void DxvkPipelineCache::runSaver() {
++    env::setThreadName("dxvk-pipecache");
++
++    bool stop = false;
++
++    while (!stop) {
++      { std::unique_lock lock(m_mutex);
++        stop = m_cond.wait_for(lock, SaveInterval, [this] { return m_stop; });
++      }
++
++      save();
++    }
++  }
++
++}
+diff --git a/src/dxvk/dxvk_pipecache.h b/src/dxvk/dxvk_pipecache.h
+new file mode 100644
+index 00000000..0f02361d
+--- /dev/null
++++ b/src/dxvk/dxvk_pipecache.h
+@@ -0,0 +1,63 @@
++#pragma once
++
++#include <string>
++#include <vector>
++
++#include "dxvk_include.h"
++
++#include "../util/thread.h"
++#include "../util/sha1/sha1_util.h"
++
++namespace dxvk {
++
++  /**
++   * \brief Persistent pipeline cache
++   *
++   * Owns the device's \c VkPipelineCache (\c DeviceFn::pipelineCache).
++   * It is loaded from a file at device creation and saved every few
++   * seconds if it grew, since Android kills apps without a clean exit.
++   * The file is in \c DXVK_STATE_CACHE_PATH; \c DXVK_PIPELINE_CACHE=0
++   * turns the cache off.
++   */
++  class DxvkPipelineCache : public RcObject {
++
++  public:
++
++    DxvkPipelineCache(
++      const Rc<vk::DeviceFn>&           vkd,
++      const VkPhysicalDeviceProperties& properties);
++
++    ~DxvkPipelineCache();
++
++  private:
++
++    struct FileHeader {
++      char      magic[8];
++      uint32_t  vendorId;
++      uint32_t  deviceId;
++      uint32_t  driverVersion;
++      uint8_t   uuid[VK_UUID_SIZE];
++      Sha1Hash  checksum;
++      uint64_t  dataSize;
++    };
++
++    Rc<vk::DeviceFn>          m_vkd;
++    VkPipelineCache           m_handle    = VK_NULL_HANDLE;
++    FileHeader                m_header    = { };
++    std::string               m_path;
++    size_t                    m_savedSize = 0;
++
++    dxvk::mutex               m_mutex;
++    dxvk::condition_variable  m_cond;
++    bool                      m_stop      = false;
++    dxvk::thread              m_thread;
++
++    std::vector<char> load() const;
++
++    void save();
++
++    void runSaver();
++
++  };
++
++}
+diff --git a/src/dxvk/dxvk_shader.cpp b/src/dxvk/dxvk_shader.cpp
+index bdd37560..75446170 100644
+--- a/src/dxvk/dxvk_shader.cpp
++++ b/src/dxvk/dxvk_shader.cpp
+@@ -1251,7 +1251,7 @@ namespace dxvk {
+     info.basePipelineIndex    = -1;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr && vr != VK_PIPELINE_COMPILE_REQUIRED_EXT)
+       Logger::err(str::format("DxvkShaderPipelineLibrary: Failed to create vertex shader pipeline: ", vr));
+@@ -1340,7 +1340,7 @@ namespace dxvk {
+       info.pMultisampleState  = &msInfo;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr && !(flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
+       Logger::err(str::format("DxvkShaderPipelineLibrary: Failed to create fragment shader pipeline: ", vr));
+@@ -1362,7 +1362,7 @@ namespace dxvk {
+     info.basePipelineIndex = -1;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateComputePipelines(vk->device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++    VkResult vr = vk->vkCreateComputePipelines(vk->device(), vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr && vr != VK_PIPELINE_COMPILE_REQUIRED_EXT)
+       Logger::err(str::format("DxvkShaderPipelineLibrary: Failed to create compute shader pipeline: ", vr));
+diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
+index c29a019c..3deb2239 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -838,7 +838,7 @@ namespace dxvk {
+     blitInfo.basePipelineIndex = -1;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE,
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache,
+       1, &blitInfo, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS)
+diff --git a/src/dxvk/hud/dxvk_hud_item.cpp b/src/dxvk/hud/dxvk_hud_item.cpp
+index d676202a..86ea9ec4 100644
+--- a/src/dxvk/hud/dxvk_hud_item.cpp
++++ b/src/dxvk/hud/dxvk_hud_item.cpp
+@@ -536,7 +536,7 @@ namespace dxvk::hud {
+     info.basePipelineIndex = -1;
+ 
+     vr = vk->vkCreateComputePipelines(vk->device(),
+-      VK_NULL_HANDLE, 1, &info, nullptr, &m_computePipeline);
++      vk->pipelineCache, 1, &info, nullptr, &m_computePipeline);
+ 
+     if (vr != VK_SUCCESS)
+       throw DxvkError(str::format("Failed to create frame time compute pipeline: ", vr));
+@@ -682,7 +682,7 @@ namespace dxvk::hud {
+ 
+     VkPipeline pipeline = { };
+     VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(),
+-      VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
++      vk->pipelineCache, 1, &info, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS)
+       throw DxvkError(str::format("Failed to create HUD memory detail pipeline 1: ", vr));
+@@ -1364,7 +1364,7 @@ namespace dxvk::hud {
+     info.basePipelineIndex = -1;
+ 
+     PipelinePair pipelines = { };
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE,
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache,
+       1, &info, nullptr, &pipelines.background);
+ 
+     if (vr != VK_SUCCESS)
+@@ -1373,7 +1373,7 @@ namespace dxvk::hud {
+     info.stageCount = visualizeStages.size();
+     info.pStages = visualizeStages.data();
+ 
+-    vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE,
++    vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache,
+       1, &info, nullptr, &pipelines.visualize);
+ 
+     if (vr != VK_SUCCESS)
+diff --git a/src/dxvk/hud/dxvk_hud_renderer.cpp b/src/dxvk/hud/dxvk_hud_renderer.cpp
+index fa515979..19dd35e0 100644
+--- a/src/dxvk/hud/dxvk_hud_renderer.cpp
++++ b/src/dxvk/hud/dxvk_hud_renderer.cpp
+@@ -619,7 +619,7 @@ namespace dxvk::hud {
+     blitInfo.basePipelineIndex = -1;
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;
+-    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), VK_NULL_HANDLE,
++    VkResult vr = vk->vkCreateGraphicsPipelines(vk->device(), vk->pipelineCache,
+       1, &blitInfo, nullptr, &pipeline);
+ 
+     if (vr != VK_SUCCESS)
+diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
+index 95124ffa..740db01d 100644
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -96,6 +96,7 @@ dxvk_src = [
+   'dxvk_meta_mipgen.cpp',
+   'dxvk_meta_resolve.cpp',
+   'dxvk_options.cpp',
++  'dxvk_pipecache.cpp',
+   'dxvk_pipelayout.cpp',
+   'dxvk_pipemanager.cpp',
+   'dxvk_platform_exts.cpp',
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index 61402fbd..a2178355 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -180,6 +180,9 @@ namespace dxvk::vk {
+   struct DeviceFn : DeviceLoader {
+     DeviceFn(const Rc<InstanceLoader>& library, bool owned, VkDevice device);
+     ~DeviceFn();
++
++    /// For all pipeline creation calls. Set by DxvkPipelineCache.
++    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+     
+     VULKAN_FN(vkDestroyDevice);
+     VULKAN_FN(vkGetDeviceQueue);

@@ -267,6 +267,7 @@ void RunScript() {
 // SDL events become posted messages; called from PeekMessage on the game's thread.
 void PumpSdl() {
     RunScript();
+    PumpTouch();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT || e.type == SDL_APP_TERMINATING) {
@@ -547,12 +548,10 @@ int g_cursor_x, g_cursor_y;
 uint32_t g_cursor_set_serial;
 U(GetCursorPos) {
     int x = 0, y = 0;
-#ifdef __ANDROID__
-    GameCursorPos(&x, &y);
-#else
-    SDL_GetMouseState(&x, &y);
-    if (g_cursor_set && g_cursor_set_serial == g_motion_serial) x = g_cursor_x, y = g_cursor_y;
-#endif
+    if (!GameCursorPos(&x, &y)) {
+        SDL_GetMouseState(&x, &y);
+        if (g_cursor_set && g_cursor_set_serial == g_motion_serial) x = g_cursor_x, y = g_cursor_y;
+    }
     if (g_script_mouse.active) x = g_script_mouse.x, y = g_script_mouse.y;
     W32(Arg(c, 0), uint32_t(x));
     W32(Arg(c, 0) + 4, uint32_t(y));
@@ -561,14 +560,12 @@ U(GetCursorPos) {
 // As on Windows, the position is what was set until the mouse moves again. SDL keeps reporting the last motion event
 // after a warp, so the engine's mouselook (read, recentre, read) saw no movement and the camera never turned.
 U(SetCursorPos) {
-#ifdef __ANDROID__
-    SetGameCursorPos(int(Arg(c, 0)), int(Arg(c, 1)));
-#else
-    g_cursor_x = int(Arg(c, 0)), g_cursor_y = int(Arg(c, 1));
-    g_cursor_set_serial = g_motion_serial.load();
-    g_cursor_set = true;
-    SDL_WarpMouseInWindow(g_sdl_window, g_cursor_x, g_cursor_y);
-#endif
+    if (!SetGameCursorPos(int(Arg(c, 0)), int(Arg(c, 1)))) {
+        g_cursor_x = int(Arg(c, 0)), g_cursor_y = int(Arg(c, 1));
+        g_cursor_set_serial = g_motion_serial.load();
+        g_cursor_set = true;
+        SDL_WarpMouseInWindow(g_sdl_window, g_cursor_x, g_cursor_y);
+    }
     Return(c, 1, 2);
 }
 U(SetCursor) { Return(c, 0, 1); }
@@ -835,7 +832,7 @@ void HoldCursor(int x, int y) {  // debug console: what GetCursorPos reports unt
 // the window when presenting.
 void InitClientSize(int window_w, int window_h) {
 #ifdef __ANDROID__
-    int rh = SettingInt("render_height", 540);
+    int rh = SettingInt("render_height", 720);
 #else
     int rh = SettingInt("render_height", 0);
 #endif
