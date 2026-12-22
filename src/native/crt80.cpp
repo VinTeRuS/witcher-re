@@ -348,8 +348,18 @@ C(bsearch) {
 }
 C(qsort_s) {
     uint32_t cmp = Arg(c, 3), context = Arg(c, 4);
+    RecompFn fn = RecompLookup(cmp);
+    if (!fn) Fatal("qsort_s: %08x is not a recompiled function", cmp);
+    // Thousands of compares a frame: the cdecl comparator runs on the caller's context, no GuestCall set-up for each.
+    const uint32_t esp = c->esp;
     crt::Sort(Ptr<uint8_t>(Arg(c, 0)), Arg(c, 1), Arg(c, 2), [&](const uint8_t* a, const uint8_t* b) {
-        return int32_t(GuestCall(cmp, {context, Addr(a), Addr(b)}));
+        Push32(c, Addr(b));
+        Push32(c, Addr(a));
+        Push32(c, context);
+        Push32(c, 0xfffffff0u);  // return address; never jumped to
+        fn(c);
+        c->esp = esp;
+        return int32_t(c->eax);
     });
     Return(c, 0);
 }

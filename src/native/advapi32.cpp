@@ -1,9 +1,12 @@
-// ADVAPI32 for the native host: an in-memory registry seeded with the game's settings (language as written by
+// ADVAPI32 for the native host: a registry (HKCU is kept in userdata/registry.txt) seeded with the game's settings (language as written by
 // the installer; Language Packs/*.reg), and CryptoAPI stubs.
 #include <cctype>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 
 #include "win.h"
@@ -39,10 +42,55 @@ std::string RootName(uint32_t h) {
     return it == g_open.end() ? std::string() : it->second;
 }
 
+std::string StorePath() { return HostPath("C:\\Game\\userdata\\registry.txt"); }
+
+// One value a line: key, name, type and data, tab-separated; strings as hex.
+std::string Hex(const std::string& s) {
+    std::string out;
+    char b[3];
+    for (unsigned char ch : s) snprintf(b, sizeof(b), "%02x", ch), out += b;
+    return out;
+}
+bool Unhex(const std::string& s, std::string* out) {
+    if (s.size() % 2 || s.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+    out->clear();
+    for (size_t i = 0; i < s.size(); i += 2) *out += char(strtoul(s.substr(i, 2).c_str(), nullptr, 16));
+    return true;
+}
+void Load() {
+    std::ifstream in(StorePath());
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream fields(line);
+        std::string key, name, type, data, k, n, d;
+        std::getline(fields, key, '\t'), std::getline(fields, name, '\t'), std::getline(fields, type, '\t'), std::getline(fields, data);
+        if (type.empty() || !Unhex(key, &k) || !Unhex(name, &n) || !Unhex(data, &d) || k.compare(0, 4, "hkcu") != 0) {
+            Log("registry.txt: bad line skipped");
+            continue;
+        }
+        g_keys[k][n] = Value{uint32_t(strtoul(type.c_str(), nullptr, 10)), d};
+    }
+}
+// Called with g_mutex held. The old file stays until the new one is complete.
+void Save() {
+    const std::string path = StorePath(), tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        for (auto& [key, values] : g_keys)
+            if (key.compare(0, 4, "hkcu") == 0)
+                for (auto& [name, v] : values) out << Hex(key) << '\t' << Hex(name) << '\t' << v.type << '\t' << Hex(v.data) << '\n';
+        out.close();
+        if (!out) return Log("registry: cannot write %s", tmp.c_str());
+    }
+    if (rename(tmp.c_str(), path.c_str()) != 0) Log("registry: cannot replace %s", path.c_str());
+}
+
 void Seed() {
-    static bool done = false;
-    if (done) return;
-    done = true;
+    static std::once_flag once;
+    bool first = false;
+    std::call_once(once, [&] { first = true; });
+    if (!first) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
     auto sz = [](const char* s) { return Value{1, std::string(s) + '\0'}; };
     auto dw = [](uint32_t v) { return Value{4, std::string(reinterpret_cast<const char*>(&v), 4)}; };
     // What the GOG installer writes (32-bit view). Languages are the game's ids; 3 is the reference install's.
@@ -55,6 +103,7 @@ void Seed() {
     auto& user = g_keys["hkcu\\software\\cd projekt red\\witcher\\settings"];
     user["textlanguage"] = sz(text.c_str());
     user["voicelanguage"] = sz(voice.c_str());
+    Load();
 }
 
 uint32_t OpenPath(uint32_t parent, const std::string& sub, bool create) {
@@ -131,7 +180,12 @@ A(RegSetValueExA) {
     if (trace) Log("RegSetValueExA(%s\\%s, type %u, %u bytes, dword %u)", path.c_str(), name.c_str(), Arg(c, 3),
                    Arg(c, 5), Arg(c, 5) >= 4 ? R32(Arg(c, 4)) : 0);
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_keys[path][name] = Value{Arg(c, 3), std::string(Str(Arg(c, 4)), Arg(c, 5))};
+    Value v{Arg(c, 3), std::string(Str(Arg(c, 4)), Arg(c, 5))};
+    Value& old = g_keys[path][name];
+    if (old.type != v.type || old.data != v.data) {
+        old = v;
+        if (path.compare(0, 4, "hkcu") == 0) Save();
+    }
     Return(c, 0, 6);
 }
 A(RegEnumKeyA) { Return(c, 259, 4); }  // ERROR_NO_MORE_ITEMS

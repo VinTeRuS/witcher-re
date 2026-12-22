@@ -6,6 +6,9 @@
 // A sample outside libmain (libc's memcpy, the driver, DXVK) is charged to its caller inside libmain when the link
 // register points there (marked "c" in the log), and every sample counts for its thread.
 #include <dlfcn.h>
+#ifndef __ANDROID__
+#include <execinfo.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -34,7 +37,25 @@ uint32_t g_tid_ring[kRing];
 uintptr_t g_end = 0;  // end of libmain's mapping
 uintptr_t g_base = 0;
 
+#ifndef __ANDROID__
+// cpu_profile = 2: whole call stacks of the main thread, written every 20 s to cpu_stacks.bin (tools/prof_stacks.py).
+constexpr uint32_t kStacks = 24000, kDepth = 72;
+uintptr_t (*g_stacks)[kDepth] = nullptr;
+std::atomic<uint32_t> g_nstacks{0};
+#endif
+
 void OnProf(int, siginfo_t*, void* context) {
+#ifndef __ANDROID__
+    if (g_stacks) {
+        if (gettid() != getpid()) return;
+        uint32_t i = g_nstacks.fetch_add(1, std::memory_order_relaxed);
+        if (i < kStacks) {
+            int n = backtrace(reinterpret_cast<void**>(g_stacks[i]), kDepth);
+            for (int k = n; k < int(kDepth); ++k) g_stacks[i][k] = 0;
+        }
+        return;
+    }
+#endif
     auto* uc = static_cast<ucontext_t*>(context);
 #if defined(__aarch64__)
     uintptr_t pc = uc->uc_mcontext.pc;
@@ -55,6 +76,19 @@ void OnProf(int, siginfo_t*, void* context) {
 }
 
 void Report() {
+#ifndef __ANDROID__
+    while (g_stacks) {
+        g_nstacks = 0;
+        std::this_thread::sleep_for(std::chrono::seconds(20));
+        uint32_t n = std::min(g_nstacks.load(), kStacks);
+        if (FILE* f = fopen("cpu_stacks.bin", "wb")) {
+            const uint64_t head[2] = {g_base, kDepth};
+            fwrite(head, sizeof head, 1, f);
+            fwrite(g_stacks, sizeof g_stacks[0], n, f);
+            fclose(f);
+        }
+    }
+#endif
     uint32_t seen = 0;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(20));
@@ -70,6 +104,9 @@ void Report() {
                 ++outside;
                 continue;
             }
+#if !defined(__aarch64__)
+            pc &= ~uintptr_t(1);  // the mark exists only on arm64; x86 code has odd addresses
+#endif
             uintptr_t off = (pc & ~uintptr_t(1)) - g_base;
             ++hist[(pc & 1) ? (off | 1) : (off & ~uintptr_t(63))];
         }
@@ -85,7 +122,12 @@ void Report() {
         std::vector<std::pair<uint32_t, uintptr_t>> top;
         for (auto& [off, count] : hist) top.push_back({count, off});
         std::sort(top.rbegin(), top.rend());
-        if (top.size() > 200) top.resize(200);
+        #ifdef __ANDROID__
+        const size_t kTop = 200;  // logcat drops long bursts
+#else
+        const size_t kTop = 6000;
+#endif
+        if (top.size() > kTop) top.resize(kTop);
         Log("profile: %u samples (%u outside libmain: drivers, libc, DXVK), top buckets:", n, outside);
         std::string line;
         for (auto& [count, off] : top) {
@@ -117,6 +159,13 @@ void StartProfiler() {
         }
         fclose(f);
     }
+#ifndef __ANDROID__
+    if (SettingInt("cpu_profile", 0) == 2) {
+        void* warm[4];
+        backtrace(warm, 4);  // loads the unwinder outside the signal handler
+        g_stacks = new uintptr_t[kStacks][kDepth]();
+    }
+#endif
     struct sigaction sa {};
     sa.sa_sigaction = OnProf;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;

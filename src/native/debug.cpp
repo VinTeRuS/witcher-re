@@ -75,13 +75,15 @@ void Run(const std::string& line) {
         fprintf(g_out, "%s\n", CStr(a, 200).c_str());
     } else if (cmd == "key") {
         std::string name;
-        in >> name;
+        int ms = 150;  // key NAME [MS]
+        in >> name >> ms;
+        if (!in) ms = 150;
         SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
         if (sc == SDL_SCANCODE_UNKNOWN) {
             fprintf(g_out, "unknown key '%s'\n", name.c_str());
         } else {
             InjectKey(sc, true);
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             InjectKey(sc, false);
             fprintf(g_out, "pressed %s\n", name.c_str());
         }

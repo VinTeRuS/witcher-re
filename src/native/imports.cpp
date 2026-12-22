@@ -26,6 +26,7 @@ namespace {
 uint32_t g_thunk_base = 0;
 constexpr uint32_t kThunkSize = 0x00100000u;
 constexpr uint32_t kSlot = 16;
+std::atomic<ImportFn> g_fast[kThunkSize / kSlot];
 
 struct Slot {
     std::string dll, name;
@@ -129,6 +130,7 @@ uint32_t ImportThunk(const char* dll, const char* name) {
     auto h = Handlers().find(key);
     slots.push_back({dll, name, h == Handlers().end() ? nullptr : h->second});
     uint32_t addr = g_thunk_base + kSlot * uint32_t(slots.size() - 1);
+    g_fast[slots.size() - 1] = slots.back().fn;
     if (strcmp(name, "_HUGE") == 0) {
         WF64(addr, HUGE_VAL);
     }
@@ -145,13 +147,23 @@ uint32_t DetourImport(uint32_t target, uint32_t detour) {
     Slot orig = slots[index];
     orig.name += "@original";
     slots.push_back(orig);
+    g_fast[slots.size() - 1] = slots.back().fn;
     slots[index].detour = detour;
+    g_fast[index] = nullptr;
     Log("detour: %s!%s -> %08x", slots[index].dll.c_str(), slots[index].name.c_str(), detour);
     return g_thunk_base + kSlot * uint32_t(slots.size() - 1);
 }
 
 bool HasImport(const char* dll, const char* name) {
     return Handlers().count(Key(dll, name)) != 0 || DataImports().count(Key(dll, name)) != 0;
+}
+
+// Handler of a plain import, or null when DispatchImport has something to do (detour, unimplemented, trace, profile).
+ImportFn FastImport(uint32_t target) {
+    static const bool slow = ImportProfiling() || getenv("WITCHERRE_TRACE_IMPORTS");
+    if (slow || g_trace_until_ns.load(std::memory_order_relaxed)) return nullptr;
+    const uint32_t offset = target - g_thunk_base;
+    return offset % kSlot ? nullptr : g_fast[offset / kSlot].load(std::memory_order_relaxed);
 }
 
 bool InImportArea(uint32_t target) { return g_thunk_base && target >= g_thunk_base && target < g_thunk_base + kThunkSize; }

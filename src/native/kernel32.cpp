@@ -19,6 +19,7 @@
 #include <cwctype>
 #include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -425,6 +426,13 @@ std::recursive_mutex* CriticalSection(uint32_t cs) {
 std::mutex g_tls_mutex;
 bool g_tls_used[64];
 
+void LogOnce(const std::string& line) {
+    static std::mutex m;
+    static std::set<std::string> seen;
+    std::lock_guard<std::mutex> lock(m);
+    if (seen.insert(line).second) Log("%s", line.c_str());
+}
+
 #define K(name) void k_##name(Ctx* c)
 
 // ---------------- handlers ----------------
@@ -610,7 +618,7 @@ K(LoadLibraryA) {
         return;
     }
     if (!KnownLibrary(n)) {
-        Log("LoadLibraryA(%s): not provided", Str(Arg(c, 0)));
+        LogOnce("LoadLibraryA(" + std::string(Str(Arg(c, 0))) + "): not provided");
         SetLastError(126);  // ERROR_MOD_NOT_FOUND
         Return(c, 0, 1);
         return;
@@ -633,7 +641,7 @@ K(GetProcAddress) {
             dll = g_module_names[(module - kModuleBase) / 0x10000];
         }
         r = HasImport(dll.c_str(), proc.c_str()) ? ImportThunk(dll.c_str(), proc.c_str()) : 0;
-        if (!r) Log("GetProcAddress(%s, %s): not provided", dll.c_str(), proc.c_str());
+        if (!r) LogOnce("GetProcAddress(" + dll + ", " + proc + "): not provided");  // d3dx9 asks for every draw
     }
     Return(c, r, 2);
 }

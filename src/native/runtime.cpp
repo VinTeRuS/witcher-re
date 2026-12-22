@@ -1,3 +1,4 @@
+#include <atomic>
 #include <algorithm>
 // Host services for the recompiled code (runtime.h) in the native host: dispatch of computed calls, imports,
 // setjmp/longjmp, cpuid, traps.
@@ -43,6 +44,7 @@ struct HashSlot {
     RecompFn fn;
 };
 HashSlot* g_hash = nullptr;
+std::atomic<bool> g_hash_ready{false};
 
 uint32_t HashOf(uint32_t va) { return (va * 2654435761u) >> (32 - kHashBits); }
 
@@ -166,8 +168,11 @@ extern "C" void RecompTrace(Ctx* c, uint32_t va) {
 }
 
 extern "C" RecompFn RecompLookup(uint32_t target) {
-    static std::once_flag once;
-    std::call_once(once, BuildHash);
+    if (__builtin_expect(!g_hash_ready.load(std::memory_order_acquire), 0)) {
+        static std::once_flag once;
+        std::call_once(once, BuildHash);
+        g_hash_ready.store(true, std::memory_order_release);
+    }
     for (uint32_t h = HashOf(target);; h = (h + 1) & ((1u << kHashBits) - 1)) {
         if (g_hash[h].va == target) return g_hash[h].fn;
         if (!g_hash[h].va) return nullptr;
@@ -195,6 +200,11 @@ extern "C" void RecompDispatch(Ctx* ctx, uint32_t target) {
     if (native::InImportArea(target)) {
         Ctx* saved = tl_ctx;
         tl_ctx = ctx;
+        if (ImportFn fn = native::FastImport(target)) {
+            fn(ctx);
+            tl_ctx = saved;
+            return;
+        }
         native::DispatchImport(ctx, target);
         tl_ctx = saved;
         return;
@@ -204,13 +214,7 @@ extern "C" void RecompDispatch(Ctx* ctx, uint32_t target) {
         return;
     }
     uint32_t real = FollowThunks(target);
-    if (real != target) {
-        if (RecompFn fn = RecompLookup(real)) {
-            fn(ctx);
-            return;
-        }
-        target = real;
-    }
+    if (real != target) return RecompDispatch(ctx, real);  // an import: its fast path
     Ctx* saved = tl_ctx;
     tl_ctx = ctx;
     if (!DispatchImport(ctx, target)) {

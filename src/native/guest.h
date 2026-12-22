@@ -85,6 +85,7 @@ void RegisterDataImports(const DataImportDef* defs, size_t count);
 uint32_t ImportThunk(const char* dll, const char* name);
 // True and runs the handler when `target` is an import thunk.
 bool DispatchImport(Ctx* ctx, uint32_t target);
+ImportFn FastImport(uint32_t target);
 bool InImportArea(uint32_t target);  // an import thunk: no recompiled function lives there
 // True when the host implements dll!name (GetProcAddress: NULL for everything else, as on Windows).
 uint32_t DetourImport(uint32_t target, uint32_t detour);  // Detours on an import thunk; returns the trampoline
