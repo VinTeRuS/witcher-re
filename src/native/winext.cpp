@@ -167,9 +167,11 @@ F(FileTimeToSystemTime) {
     W16(out + 14, uint16_t(ms));
     Return(c, 1, 2);
 }
-F(FileTimeToLocalFileTime) {  // the guest's time zone is UTC
-    W32(Arg(c, 1), R32(Arg(c, 0)));
-    W32(Arg(c, 1) + 4, R32(Arg(c, 0) + 4));
+F(FileTimeToLocalFileTime) {  // as Windows: today's offset, whatever the date (the save list shows it)
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    W64(Arg(c, 1), R64(Arg(c, 0)) + uint64_t(int64_t(t.tm_gmtoff) * 10000000));
     Return(c, 1, 2);
 }
 // GetDateFormatA / GetTimeFormatA(locale, flags, SYSTEMTIME*, format, buf, cch): fixed US formats.

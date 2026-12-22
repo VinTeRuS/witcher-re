@@ -166,6 +166,8 @@ void TraceClear();
 void TraceWatch(uint32_t va, uint32_t addr);
 void TraceLog(uint32_t va);
 void DebugMouse(int x, int y, bool click);
+void HoldCursor(int x, int y);
+void MouseMoved();  // a real motion event: GetCursorPos follows the mouse again (user32.cpp)
 uint32_t MapVirtualKeyHost(uint32_t code, uint32_t type);
 std::string TraceDump(bool reset);  // kernel32.cpp (WITCHERRE_DUMP_PATCHES)
 

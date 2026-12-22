@@ -6,7 +6,7 @@ one() {
   mkdir -p build/recomp/$i
   T=${TMPDIR:-/tmp}/witcher_${i}_old; rm -rf "$T"; cp -a build/recomp/$i "$T"; rm -f build/recomp/$i/*.c
   case $i in d3dx9_35|msvcp80|commonlibs) o="--volatile-fp --abi-calls";; *) o=;; esac  # Miles and Bink have hand-written assembly
-  python3 -I third_party/recompkit/recomp/recomp.py $o --config tools/recomp/$i.py --functions all --split 400 --base $b --out build/recomp/$i > build/recomp_$i.log 2>&1 || echo "FAILED $i"
+  python3 -I third_party/recompkit/recomp/recomp.py $o --guard-disp --no-ret-target --config tools/recomp/$i.py --functions all --split 400 --base $b --out build/recomp/$i > build/recomp_$i.log 2>&1 || echo "FAILED $i"
   n=0; for f in build/recomp/$i/*.c; do x=$(basename $f); if cmp -s $f $T/$x; then touch -r $T/$x $f; else n=$((n+1)); fi; done
   echo "$i: changed $n of $(ls build/recomp/$i/*.c | wc -l)"; rm -rf "$T"
 }

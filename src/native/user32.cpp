@@ -236,6 +236,7 @@ std::vector<Scripted> LoadScript() {
 }
 // While a scripted click runs, the cursor and the left button read back as the script sets them (GetCursorPos,
 // GetAsyncKeyState), not from the real mouse.
+std::atomic<uint32_t> g_motion_serial{0};  // real mouse motion events (MouseMoved)
 struct { bool active = false, down = false; int x = 0, y = 0; } g_script_mouse;
 void RunScript() {
     static std::vector<Scripted> script = LoadScript();
@@ -541,16 +542,25 @@ U(GetWindowThreadProcessId) {
 U(AdjustWindowRectEx) { Return(c, 1, 4); }  // borderless: the client area is the window
 U(ClientToScreen) { Return(c, 1, 2); }
 U(ScreenToClient) { Return(c, 1, 2); }
+bool g_cursor_set;
+int g_cursor_x, g_cursor_y;
+uint32_t g_cursor_set_serial;
 U(GetCursorPos) {
     int x = 0, y = 0;
     SDL_GetMouseState(&x, &y);
+    if (g_cursor_set && g_cursor_set_serial == g_motion_serial) x = g_cursor_x, y = g_cursor_y;
     if (g_script_mouse.active) x = g_script_mouse.x, y = g_script_mouse.y;
     W32(Arg(c, 0), uint32_t(x));
     W32(Arg(c, 0) + 4, uint32_t(y));
     Return(c, 1, 1);
 }
+// As on Windows, the position is what was set until the mouse moves again. SDL keeps reporting the last motion event
+// after a warp, so the engine's mouselook (read, recentre, read) saw no movement and the camera never turned.
 U(SetCursorPos) {
-    SDL_WarpMouseInWindow(g_sdl_window, int(Arg(c, 0)), int(Arg(c, 1)));
+    g_cursor_x = int(Arg(c, 0)), g_cursor_y = int(Arg(c, 1));
+    g_cursor_set_serial = g_motion_serial.load();
+    g_cursor_set = true;
+    SDL_WarpMouseInWindow(g_sdl_window, g_cursor_x, g_cursor_y);
     Return(c, 1, 2);
 }
 U(SetCursor) { Return(c, 0, 1); }
@@ -805,6 +815,12 @@ void SendWindowSize() {
 uint32_t HostWindow() { return kMainWindow; }
 
 void PostWindowMessage(uint32_t msg, uint32_t wparam, uint32_t lparam) { Post(kMainWindow, msg, wparam, lparam); }
+void MouseMoved() { ++g_motion_serial; }
+void HoldCursor(int x, int y) {  // debug console: what GetCursorPos reports until the real mouse moves
+    g_cursor_x = x, g_cursor_y = y;
+    g_cursor_set_serial = g_motion_serial.load();
+    g_cursor_set = true;
+}
 
 // The engine renders at the size of the window's client area. Setting render_height (default 720 on Android, 0 = the
 // real window size elsewhere) makes it render smaller, keeping the window's aspect ratio; DXVK scales the frame to

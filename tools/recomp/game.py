@@ -10,4 +10,6 @@ INLINE_HELPERS = {0x009edcf0: "chkstk", 0x009edd66: "ftol2", 0x009edea0: "allshl
                   0x009ee140: "allmul", 0x00ae3aa0: "chkstk16", 0x00ae3ab6: "chkstk8"}
 SETJMP_IAT = {0x00b3f6d0}
 LONGJMP_IAT = {0x00b3f6cc}
+# The exe calls _setjmp3 through its `jmp [iat]` thunk (3 sites); without this every Lua/libpng error was fatal.
+SETJMP_TARGETS = {0x00ae3ad2}
 ICACHE = True

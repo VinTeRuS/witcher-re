@@ -346,8 +346,22 @@ C(bsearch) {
         return int32_t(GuestCall(cmp, {key, Addr(e)}));
     })));
 }
+// The draw batch comparator f_006fa920, the only one sorted with every frame: elements are uint16 indices into the
+// 68-byte records at `context`, ordered by the int at +8, then the float at +0x34.
+static int32_t BatchCompare(uint32_t context, const uint8_t* a, const uint8_t* b) {
+    const uint32_t x = context + 68u * R16(Addr(a)), y = context + 68u * R16(Addr(b));
+    if (const uint32_t d = R32(x + 8) - R32(y + 8)) return int32_t(d);
+    const float fx = RF32(x + 0x34), fy = RF32(y + 0x34);
+    return fy > fx ? -1 : fx > fy;
+}
 C(qsort_s) {
     uint32_t cmp = Arg(c, 3), context = Arg(c, 4);
+    if (cmp == 0x006fa920) {
+        crt::Sort(Ptr<uint8_t>(Arg(c, 0)), Arg(c, 1), Arg(c, 2),
+                  [context](const uint8_t* a, const uint8_t* b) { return BatchCompare(context, a, b); });
+        Return(c, 0);
+        return;
+    }
     RecompFn fn = RecompLookup(cmp);
     if (!fn) Fatal("qsort_s: %08x is not a recompiled function", cmp);
     // Thousands of compares a frame: the cdecl comparator runs on the caller's context, no GuestCall set-up for each.

@@ -102,9 +102,11 @@ static std::string Format(const char* fmt, uint32_t args, bool wfmt) {
                     break;
                 }
                 spec += 'c';
-                snprintf(buf, sizeof(buf), spec.c_str(), int(R32(args) & 0xff));
-                args += 4;
-                out += buf;
+                {  // by length: %c of 0 is a byte of output (zlib's gzopen writes its header with it)
+                    int len = snprintf(buf, sizeof(buf), spec.c_str(), int(R32(args) & 0xff));
+                    args += 4;
+                    out.append(buf, std::min<size_t>(size_t(len), sizeof(buf) - 1));
+                }
                 break;
             case 'p':
                 snprintf(buf, sizeof(buf), "%08X", R32(args));

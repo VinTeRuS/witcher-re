@@ -181,29 +181,61 @@ std::basic_string<C> MakePath(const C* drive, const C* dir, const C* fname, cons
     return r;
 }
 
-// In-place heapsort: the comparator only ever sees elements of the array itself (glibc's qsort may hand it copies in
-// host memory, which the guest cannot address). cmp(a, b) takes element pointers.
+// The quicksort of msvcr80's qsort/qsort_s (same compares, same swaps, so equal keys end up in the game's original
+// order; glibc's qsort may also hand the comparator copies in host memory, which the guest cannot address).
+// cmp(a, b) takes element pointers. Checked against the DLL by tests/native/qsort_diff.cpp.
 template <typename Cmp>
 void Sort(uint8_t* base, size_t n, size_t width, Cmp cmp) {
-    auto at = [&](size_t i) { return base + i * width; };
-    auto swap = [&](size_t a, size_t b) {
+    if (n < 2) return;
+    auto swap = [width](uint8_t* a, uint8_t* b) {
+        if (a == b) return;
         for (size_t k = 0; k < width; ++k) {
-            uint8_t t = at(a)[k];
-            at(a)[k] = at(b)[k];
-            at(b)[k] = t;
+            uint8_t t = a[k];
+            a[k] = b[k];
+            b[k] = t;
         }
     };
-    auto sift = [&](size_t i, size_t end) {
-        for (size_t c; (c = 2 * i + 1) < end; i = c) {
-            if (c + 1 < end && cmp(at(c), at(c + 1)) < 0) ++c;
-            if (cmp(at(i), at(c)) >= 0) break;
-            swap(i, c);
+    uint8_t *lostk[64], *histk[64];
+    int depth = 0;
+    uint8_t *lo = base, *hi = base + width * (n - 1);
+    for (;;) {
+        const size_t size = size_t(hi - lo) / width + 1;
+        if (size <= 8) {  // selection sort
+            for (uint8_t* end = hi; end > lo; end -= width) {
+                uint8_t* max = lo;
+                for (uint8_t* p = lo + width; p <= end; p += width)
+                    if (cmp(p, max) > 0) max = p;
+                swap(max, end);
+            }
+        } else {
+            uint8_t* mid = lo + size / 2 * width;
+            if (cmp(lo, mid) > 0) swap(lo, mid);
+            if (cmp(lo, hi) > 0) swap(lo, hi);
+            if (cmp(mid, hi) > 0) swap(mid, hi);
+            uint8_t *up = lo, *down = hi;
+            for (;;) {
+                if (mid > up) do up += width; while (up < mid && cmp(up, mid) <= 0);
+                if (mid <= up) do up += width; while (up <= hi && cmp(up, mid) <= 0);
+                do down -= width; while (down > mid && cmp(down, mid) > 0);
+                if (down < up) break;
+                swap(up, down);
+                if (mid == down) mid = up;  // the pivot element moved
+            }
+            down += width;
+            if (mid < down) do down -= width; while (down > mid && cmp(down, mid) == 0);
+            if (mid >= down) do down -= width; while (down > lo && cmp(down, mid) == 0);
+            // the smaller part next, the larger one stacked
+            if (down - lo >= hi - up) {
+                if (lo < down) lostk[depth] = lo, histk[depth] = down, ++depth;
+                if (up < hi) { lo = up; continue; }
+            } else {
+                if (up < hi) lostk[depth] = up, histk[depth] = hi, ++depth;
+                if (lo < down) { hi = down; continue; }
+            }
         }
-    };
-    for (size_t i = n / 2; i-- > 0;) sift(i, n);
-    for (size_t end = n; end > 1;) {
-        swap(0, --end);
-        sift(0, end);
+        if (!depth) return;
+        --depth;
+        lo = lostk[depth], hi = histk[depth];
     }
 }
 

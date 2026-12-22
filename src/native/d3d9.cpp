@@ -273,7 +273,8 @@ void QueryInterfaceImpl(Ctx* c) {
         Return(c, S_OK, 3);
         return;
     }
-    Log("d3d9: QueryInterface for an unsupported interface");
+    static int logged;  // the engine asks every frame or so
+    if (logged < 8 && ++logged) Log("d3d9: QueryInterface for an unsupported interface %08x", unsigned(riid.Data1));
     W32(out, 0);
     Return(c, E_NOINTERFACE, 3);
 }

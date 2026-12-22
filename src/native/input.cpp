@@ -246,6 +246,7 @@ void DebugMouse(int x, int y, bool click) {
     g_mouse_dy += y - cy;
     cx = x;
     cy = y;
+    HoldCursor(x, y);  // the Witcher's mouselook reads the cursor, not DirectInput
     uint32_t lp = uint32_t(y) << 16 | uint32_t(x & 0xffff);
     if (click) {
         Mouse(kWmLButtonDown, 1, lp);
@@ -329,6 +330,7 @@ void ForwardInput(const SDL_Event& e) {
             break;
         }
         case SDL_MOUSEMOTION:
+            MouseMoved();
             {   // The engine's cursor follows DirectInput deltas, not window messages, and moves by a fixed fraction of
                 // them (about 0.4 client pixels per delta pixel at 1200x540): feed deltas in client pixels, divided
                 // by that gain, so the cursor lands where the finger is (setting mouse_gain, 0 = raw deltas).
