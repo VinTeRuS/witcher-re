@@ -84,7 +84,7 @@ endif
 
 SRCS := main.cpp memory.cpp loader.cpp imports.cpp runtime.cpp thread.cpp kernel32.cpp msvcrt.cpp user32.cpp \
         advapi32.cpp misc.cpp d3d9.cpp input.cpp dinput.cpp gamepad.cpp config.cpp watchdog.cpp vulkan_driver.cpp \
-        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp
+        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp
 EXTRA_IMAGES := d3dx9_35 msvcp80 commonlibs mss32 binkw32 mssmp3 mssogg mssdsp
 GEN := $(wildcard $(RECOMP_DIR)/*.c)
 GENX := $(foreach i,$(EXTRA_IMAGES),$(wildcard ../../build/recomp/$(i)/*.c))
@@ -97,8 +97,9 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 	$(TOOLCHAIN)/aarch64-linux-android29-clang++ -std=c++17 -O2 -fPIE -pie -march=armv8-a -moutline-atomics -static-libstdc++ \
 		-I$(TURNIP)/include -o $@ $< -L$(TURNIP)/lib -ladrenotools -llinkernsbypass -ldl -llog
 
+# --wrap: scene.cpp and anim.cpp replace these guest functions.
 $(OUT)/$(BINARY): $(OBJS)
-	$(CXX) -o $@ $^ $(LDFLAGS)
+	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0
 
 $(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h d3d9_gen.inc d3d9_queue.inc d3dx_queue.inc d3dx_queue_wraps.inc
 	@mkdir -p $(dir $@)
