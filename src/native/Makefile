@@ -63,6 +63,9 @@ LDFLAGS := -pthread -L$(DXVK_LIB) -Wl,-rpath,$(DXVK_LIB) -ldxvk_d3d9 -lSDL2
 BINARY := witcher-native
 endif
 
+# d3dx_queue.inc's wrappers around ID3DXEffect (generated list).
+LDFLAGS += $(shell cat d3dx_queue.wraps)
+
 # Profile-guided optimisation (clang): PGO=gen builds an instrumented libmain that writes files/witcher.profraw every
 # 60 s while playing (d3d9.cpp); merge with llvm-profdata into PGO_DATA and build again with PGO=use.
 PGO ?=
@@ -97,7 +100,7 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 $(OUT)/$(BINARY): $(OBJS)
 	$(CXX) -o $@ $^ $(LDFLAGS)
 
-$(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h d3d9_gen.inc
+$(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h d3d9_gen.inc d3d9_queue.inc d3dx_queue.inc d3dx_queue_wraps.inc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 

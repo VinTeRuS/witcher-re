@@ -10,6 +10,10 @@
 #include <SDL2/SDL.h>
 #include <d3d9.h>
 
+#include <linux/futex.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #ifdef __ANDROID__
 #include <jni.h>
@@ -241,6 +245,10 @@ template <typename T>
 void ReleaseImpl(Ctx* c) {
     uint32_t g = Arg(c, 0);
     T* host = Host<T>(g);
+    if (!host) {  // a queued release that was already overtaken
+        Return(c, 0, 1);
+        return;
+    }
     if constexpr (std::is_same_v<T, IDirect3DVertexBuffer9> || std::is_same_v<T, IDirect3DIndexBuffer9>) {
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
         for (const Grave& gr : g_graves) {
@@ -2194,6 +2202,8 @@ void ApiLog(uint64_t frame) {
 
 namespace {
 
+#include "d3d9_queue.inc"
+
 // Builds the guest vtables (one thunk per method) and registers Direct3DCreate9.
 struct Registrar {
     Registrar() {
@@ -2206,7 +2216,8 @@ struct Registrar {
                 std::string n = std::string(i.name) + "::" + i.methods[k].name;
                 ImportFn fn = i.methods[k].fn;
                 if (count && k < kApiSlots) { g_api_fn[k] = fn; g_api_name[k] = i.methods[k].name; fn = g_api_counted[k]; }
-                defs.push_back({"d3d9.com", strdup(n.c_str()), fn});
+                const char* full = strdup(n.c_str());
+                defs.push_back({"d3d9.com", full, QWrap(full, fn)});
             }
             RegisterImports(defs.data(), defs.size());
         }
@@ -2217,6 +2228,8 @@ struct Registrar {
 
 // Called once guest memory exists (the vtables live there).
 void InitD3D9Bridge() {
+    QStart();
+    FxStart();
     for (const InterfaceDef& i : kInterfaces) {
         uint32_t vt = HeapAlloc(uint32_t(4 * i.count));
         for (size_t k = 0; k < i.count; ++k) {
@@ -2263,3 +2276,5 @@ std::string DebugTexture(uint32_t guest) {
     return b;
 }
 }  // namespace native
+
+#include "d3dx_queue.inc"
