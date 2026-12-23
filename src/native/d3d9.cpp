@@ -35,6 +35,8 @@
 #include <vector>
 
 #include "dxt.h"
+#include "dxt_astc.h"
+#include "dxt_mips.h"
 #include "win.h"
 
 void PinToBigCores(const char* helper);  // main.cpp
@@ -341,7 +343,24 @@ struct Shadow {
     uint32_t guest = 0, capacity = 0, size = 0;
     void* host = nullptr;
     bool write_back = false;
+    bool locked = false;
+    std::chrono::steady_clock::time_point used{};
 };
+// Most resources are locked once, while they load: their guest buffers (some 250 MB in a level) go back to the heap a
+// few seconds after the last unlock, a few map entries looked at per lock. The next lock makes a new one.
+template <typename Map>
+void DropIdleBuffers(Map& map, typename Map::key_type& cursor) {
+    const auto now = std::chrono::steady_clock::now();
+    auto it = map.upper_bound(cursor);
+    for (int i = 0; i < 8 && it != map.end(); ++i, ++it) {
+        cursor = it->first;
+        auto& b = it->second;
+        if (b.locked || !b.guest || now - b.used < std::chrono::seconds(3)) continue;
+        HeapFree(b.guest);
+        b.guest = b.capacity = 0;
+    }
+    if (it == map.end()) cursor = {};
+}
 std::map<std::pair<void*, uint32_t>, Shadow> g_shadows;  // (object, subresource) -> shadow
 
 bool IsBlockCompressed(D3DFORMAT f) {
@@ -368,7 +387,10 @@ uint32_t ShadowLock(void* object, uint32_t sub, void* host, uint32_t size, DWORD
     uint32_t guest;
     {
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
+        static std::pair<void*, uint32_t> cursor;
+        DropIdleBuffers(g_shadows, cursor);
         Shadow& s = g_shadows[{object, sub}];
+        s.locked = true;
         uint32_t need = reach > size ? reach : size;
         if (s.capacity < need) {
             if (s.guest) HeapFree(s.guest);
@@ -393,6 +415,8 @@ void ShadowUnlock(void* object, uint32_t sub) {
         auto it = g_shadows.find({object, sub});
         if (it == g_shadows.end() || !it->second.host) return;
         Shadow& s = it->second;
+        s.locked = false;
+        s.used = std::chrono::steady_clock::now();
         host = s.host;
         guest = s.guest;
         size = s.write_back ? s.size : 0;
@@ -446,6 +470,11 @@ std::unordered_map<void*, TexAdapt> g_adapt;  // host texture -> adaptation, onl
 int g_skip_mips = -1;                          // resolved on first texture
 UINT g_skip_min_size = 512;                    // only textures at least this large (larger side) lose levels
 bool g_decode_dxt = false;
+// ASTC 4x4 instead of decoded pixels (dxt_astc.h), a quarter of the memory. Set for one D3DX load at a time: the file
+// is known then, so a texture whose alpha would suffer stays decoded.
+constexpr D3DFORMAT kAstc = D3DFORMAT(MAKEFOURCC('A', 'S', '4', '4'));
+bool g_astc = false;
+thread_local bool t_astc = false;
 bool g_decode_16bit = false;  // decode_16bit: DXT1 -> A1R5G5B5 (half the memory, but breaks models: off by default)
 
 bool IsDxt(D3DFORMAT f) {
@@ -486,9 +515,9 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
 #ifdef __ANDROID__
         // Decoded DXT (Mali) takes about 820 MB at full size: phones with 8 GB keep every texture as it is.
         const long long mib = (long long)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE) >> 20;
-        // Left compressed (Adreno, Xclipse) they are a quarter of that or less: one level less is dropped.
+        // Left compressed (Adreno, Xclipse) or as ASTC they are a quarter of that or less: one level less is dropped.
         g_skip_mips = SettingInt("texture_skip_mips",
-                                 g_decode_dxt ? (mib >= 7000 ? 0 : mib >= 5000 ? 1 : 2) : (mib >= 5000 ? 0 : 1));
+                                 g_decode_dxt && !g_astc ? (mib >= 7000 ? 0 : mib >= 5000 ? 1 : 2) : (mib >= 5000 ? 0 : 1));
 #else
         g_skip_mips = SettingInt("texture_skip_mips", 0);
 #endif
@@ -510,22 +539,24 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
     }
     a.decode = plain && g_decode_dxt && IsDxt(format);
     if (a.decode && g_decode_16bit && format == D3DFMT_DXT1) a.decode_format = D3DFMT_A1R5G5B5;
+    if (a.decode && t_astc) a.decode_format = kAstc;
     // Statistics: GPU memory of the top level as the guest asked for it and as created.
-    static uint64_t count = 0, reduced = 0, decoded = 0, guest_bytes = 0, host_bytes = 0;
+    static uint64_t count = 0, reduced = 0, decoded = 0, astc = 0, guest_bytes = 0, host_bytes = 0;
     UINT bb = BlockBytes(format);
     if (bb) {
         uint64_t px = uint64_t(w) * h;
         uint64_t g = IsDxt(format) ? px * bb / 16 : px * bb;
         uint64_t hpx = px >> (2 * a.skip);
         guest_bytes += g;
-        host_bytes += a.decode ? hpx * (a.decode_format == D3DFMT_A1R5G5B5 ? 2 : 4) : g >> (2 * a.skip);
+        host_bytes += a.decode ? hpx * (a.decode_format == kAstc ? 1 : a.decode_format == D3DFMT_A1R5G5B5 ? 2 : 4) : g >> (2 * a.skip);
     }
     ++count;
     reduced += a.skip != 0;
     decoded += a.decode;
+    astc += a.decode && a.decode_format == kAstc;
     if ((count & 1023) == 0) {
-        Log("textures: %llu created, %llu reduced, %llu decoded; top levels %llu MiB -> %llu MiB",
-            (unsigned long long)count, (unsigned long long)reduced, (unsigned long long)decoded,
+        Log("textures: %llu created, %llu reduced, %llu decoded (%llu as ASTC); top levels %llu MiB -> %llu MiB",
+            (unsigned long long)count, (unsigned long long)reduced, (unsigned long long)decoded, (unsigned long long)astc,
             (unsigned long long)(guest_bytes >> 20), (unsigned long long)(host_bytes >> 20));
     }
     return a;
@@ -535,6 +566,10 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
 // Guest DXT data (rows of blocks `pitch` bytes apart) -> host pixels of a w x h region.
 void DecodeDxt(D3DFORMAT f, const uint8_t* src, UINT pitch, UINT w, UINT h, uint8_t* dst, INT dst_pitch,
                D3DFORMAT dst_format) {
+    if (dst_format == kAstc) {
+        (f == D3DFMT_DXT1 ? dxt_astc::Rows<1> : dxt_astc::Rows<5>)(src, pitch, w, h, dst, dst_pitch);
+        return;
+    }
     const auto rows = f == D3DFMT_DXT1 ? dxt::Rows<1> : f == D3DFMT_DXT2 || f == D3DFMT_DXT3 ? dxt::Rows<3> : dxt::Rows<5>;
     rows(src, pitch, w, h, dst, dst_pitch, dst_format == D3DFMT_A1R5G5B5, 0, (h + 3) / 4);
 }
@@ -547,6 +582,8 @@ struct AdaptedLock {
     UINT width = 0, height = 0;         // region being written
     uint8_t* host = nullptr;            // locked host memory (decode target), null for dropped levels
     INT host_pitch = 0;
+    bool locked = false;
+    std::chrono::steady_clock::time_point used{};
 };
 std::map<std::pair<void*, uint32_t>, AdaptedLock> g_adapted_locks;
 
@@ -570,7 +607,13 @@ HRESULT AdaptedLockRect(void* tex, uint32_t sub, const TexAdapt& a, UINT level, 
         }
     }
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    static std::pair<void*, uint32_t> cursor;
+    DropIdleBuffers(g_adapted_locks, cursor);
     AdaptedLock& l = g_adapted_locks[{tex, sub}];
+    // shortcut: a texture locked again long after its load gets an empty buffer, not its old blocks; keep a copy of
+    // those that log this if the engine ever does it (never seen in play).
+    if (!l.guest && l.capacity == 0 && l.pitch) Log("texture %p level %u locked again after its buffer went", tex, level);
+    l.locked = true;
     uint32_t size = pitch * rows;
     if (l.capacity < size) {
         if (l.guest) HeapFree(l.guest);
@@ -596,6 +639,8 @@ bool AdaptedUnlock(void* tex, uint32_t sub, bool* host_locked) {
     if (it == g_adapted_locks.end() || !it->second.guest) return false;
     AdaptedLock& l = it->second;
     *host_locked = l.host != nullptr;
+    l.locked = false;
+    l.used = std::chrono::steady_clock::now();
     if (l.host) {
         DecodeDxt(l.format, Ptr<uint8_t>(l.guest), l.pitch, l.width, l.height, l.host, l.host_pitch, l.decode_format);
         l.host = nullptr;
@@ -687,8 +732,10 @@ void x_Direct3DCreate9(Ctx* c) {
 #else
         g_decode_16bit = a1r5 && SettingInt("decode_16bit", 0) != 0;
 #endif
-        Log("GPU BC (DXT) textures: %s, decoding %s%s", bc ? "supported" : "not supported", g_decode_dxt ? "on" : "off",
-            g_decode_dxt && g_decode_16bit ? " (DXT1 as 16-bit)" : "");
+        g_astc = g_decode_dxt && SettingInt("decode_astc", 1) != 0 &&
+                 SUCCEEDED(d3d->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, kAstc));
+        Log("GPU BC (DXT) textures: %s, decoding %s%s%s", bc ? "supported" : "not supported", g_decode_dxt ? "on" : "off",
+            g_decode_dxt && g_decode_16bit ? " (DXT1 as 16-bit)" : "", g_astc ? ", as ASTC" : "");
     }
     Return(c, Wrap(d3d), 1);
 }
@@ -2331,6 +2378,39 @@ bool CopiesDxtBlocks(const uint8_t* file, uint32_t size) {
     for (uint32_t s = width > height ? width : height; s > 1; s >>= 1) ++full;
     return mips >= full;  // missing levels are filtered from the decoded ones, as before
 }
+// A DXT5 file with its top level only -> the same file with every level, on the guest heap (0 = not such a file).
+uint32_t WithMips(uint32_t data, uint32_t size, uint32_t* new_size) {
+    uint32_t h[32];
+    if (size < sizeof h) return 0;
+    memcpy(h, Ptr<uint8_t>(data), sizeof h);
+    const uint32_t height = h[3], width = h[4];
+    if (h[0] != MAKEFOURCC('D', 'D', 'S', ' ') || h[28] || h[21] != MAKEFOURCC('D', 'X', 'T', '5') || h[7] > 1) return 0;
+    if (width < 4 || height < 4 || width > 4096 || height > 4096 || (width & (width - 1)) || (height & (height - 1))) return 0;
+    if (size - sizeof h < width * height) return 0;
+    std::vector<uint8_t> tail;
+    dxt_mips::Build(Ptr<uint8_t>(data) + sizeof h, width, height, tail);
+    uint32_t levels = 1;
+    for (uint32_t s = width > height ? width : height; s > 1; s >>= 1) ++levels;
+    h[2] |= 0x20000;    // DDSD_MIPMAPCOUNT
+    h[7] = levels;
+    h[27] |= 0x400008;  // DDSCAPS_MIPMAP | DDSCAPS_COMPLEX
+    *new_size = uint32_t(sizeof h + width * height + tail.size());
+    const uint32_t out = HeapAlloc(*new_size);
+    if (!out) return 0;
+    memcpy(Ptr<uint8_t>(out), h, sizeof h);
+    memcpy(Ptr<uint8_t>(out) + sizeof h, Ptr<uint8_t>(data) + sizeof h, width * height);
+    memcpy(Ptr<uint8_t>(out) + sizeof h + width * height, tail.data(), tail.size());
+    return out;
+}
+// May this file (one that passed CopiesDxtBlocks) be held as ASTC? DXT1 always, DXT5 while its alpha stays close.
+bool FitsAstc(const uint8_t* file, uint32_t size) {
+    uint32_t h[32];
+    memcpy(h, file, sizeof h);
+    if (h[21] == MAKEFOURCC('D', 'X', 'T', '1')) return true;
+    const uint64_t bytes = uint64_t(h[3]) * h[4];  // a byte a pixel
+    return h[21] == MAKEFOURCC('D', 'X', 'T', '5') && bytes + 128 <= size &&
+           dxt_astc::AlphaError(file + 128, uint32_t(bytes / 16)) <= 4;  // mean square: 2 steps of 255
+}
 }  // namespace
 
 extern "C" void __real_f_101f1875(Ctx* c);
@@ -2340,9 +2420,20 @@ extern "C" void __wrap_f_101f1875(Ctx* c) {
     for (int i : {3, 4, 5}) defaults &= R32(c->esp + 4 + 4 * i) == 0xffffffffu;  // D3DX_DEFAULT
     const uint32_t format = R32(c->esp + 4 + 4 * 7);
     const bool outer = t_dxt_surfaces;
+    const uint32_t args = c->esp + 4, data = R32(args + 4), size = R32(args + 8);
+    uint32_t full = 0, full_size = 0;
+    if (g_decode_dxt && defaults && format == 0xfffffffdu && R32(args + 40) == 0xffffffffu) full = WithMips(data, size, &full_size);
+    if (full) W32(args + 4, full), W32(args + 8, full_size);
     t_dxt_surfaces = g_decode_dxt && defaults && format == 0xfffffffdu &&  // D3DFMT_FROM_FILE
                      CopiesDxtBlocks(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
+    const bool outer_astc = t_astc;
+    t_astc = g_astc && t_dxt_surfaces && FitsAstc(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
     __real_f_101f1875(c);
     t_dxt_surfaces = outer;
+    t_astc = outer_astc;
     t_surfaces.clear();
+    if (full) {
+        if (const uint32_t info = R32(args + 48)) W32(info + 12, 1);  // D3DXIMAGE_INFO::MipLevels: what the file has
+        HeapFree(full);
+    }
 }

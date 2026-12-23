@@ -1,0 +1,165 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index d2c84ca6..91a062dc 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -4525,6 +4525,7 @@ namespace dxvk {
+     // Ensure we support real BC formats and unofficial vendor ones.
+     // Android port: optional, GPUs without BC (Mali) get DXT decoded by the application.
+     enabled.core.features.textureCompressionBC = supported.core.features.textureCompressionBC;
++    enabled.core.features.textureCompressionASTC_LDR = supported.core.features.textureCompressionASTC_LDR;
+ 
+     // SM2 level hardware
+     enabled.core.features.occlusionQueryPrecise = VK_TRUE;
+@@ -7528,7 +7529,7 @@ namespace dxvk {
+       case D3D9Format::A1R5G5B5: case D3D9Format::A4R4G4B4: case D3D9Format::X4R4G4B4:
+       case D3D9Format::A8: case D3D9Format::L8: case D3D9Format::A8L8:
+       case D3D9Format::DXT1: case D3D9Format::DXT2: case D3D9Format::DXT3:
+-      case D3D9Format::DXT4: case D3D9Format::DXT5: case D3D9Format::A16B16G16R16F:
++      case D3D9Format::DXT4: case D3D9Format::DXT5: case D3D9Format::AS44: case D3D9Format::A16B16G16R16F:
+       case D3D9Format::A2B10G10R10: case D3D9Format::A2R10G10B10:
+       case D3D9Format::V8U8: case D3D9Format::Q8W8V8U8: case D3D9Format::NULL_FORMAT:
+         return true;
+diff --git a/src/d3d9/d3d9_format.cpp b/src/d3d9/d3d9_format.cpp
+index cb82e804..3ad1245e 100644
+--- a/src/d3d9/d3d9_format.cpp
++++ b/src/d3d9/d3d9_format.cpp
+@@ -365,6 +365,11 @@ namespace dxvk {
+         { VK_COMPONENT_SWIZZLE_R,    VK_COMPONENT_SWIZZLE_ZERO,
+           VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE }};
+ 
++      case D3D9Format::AS44: return {
++        VK_FORMAT_ASTC_4x4_UNORM_BLOCK,
++        VK_FORMAT_ASTC_4x4_SRGB_BLOCK,
++        VK_IMAGE_ASPECT_COLOR_BIT };
++
+       case D3D9Format::ATI2: return {
+         VK_FORMAT_BC5_UNORM_BLOCK,
+         VK_FORMAT_UNDEFINED,
+@@ -449,6 +454,7 @@ namespace dxvk {
+       case D3D9Format::DXT5:
+       case D3D9Format::ATI1:
+       case D3D9Format::ATI2:
++      case D3D9Format::AS44:
+         return { 4, 4, 1 };
+ 
+       case D3D9Format::YUY2:
+diff --git a/src/d3d9/d3d9_format.h b/src/d3d9/d3d9_format.h
+index ce489fc6..b5ee8090 100644
+--- a/src/d3d9/d3d9_format.h
++++ b/src/d3d9/d3d9_format.h
+@@ -82,6 +82,7 @@ namespace dxvk {
+     // Driver Hacks / Unofficial Formats
+     ATI1 = MAKEFOURCC('A', 'T', 'I', '1'),
+     ATI2 = MAKEFOURCC('A', 'T', 'I', '2'),
++    AS44 = MAKEFOURCC('A', 'S', '4', '4'),  // ASTC 4x4, for hosts on GPUs without BC formats
+     INST = MAKEFOURCC('I', 'N', 'S', 'T'),
+     DF24 = MAKEFOURCC('D', 'F', '2', '4'),
+     DF16 = MAKEFOURCC('D', 'F', '1', '6'),
+diff --git a/src/d3d9/d3d9_names.cpp b/src/d3d9/d3d9_names.cpp
+index e7b7b6a6..8173cbd8 100644
+--- a/src/d3d9/d3d9_names.cpp
++++ b/src/d3d9/d3d9_names.cpp
+@@ -74,6 +74,7 @@ namespace dxvk {
+       // Driver Hacks / Unofficial Formats
+       ENUM_NAME(D3D9Format::ATI1);
+       ENUM_NAME(D3D9Format::ATI2);
++      ENUM_NAME(D3D9Format::AS44);
+       ENUM_NAME(D3D9Format::INST);
+       ENUM_NAME(D3D9Format::DF24);
+       ENUM_NAME(D3D9Format::DF16);
+diff --git a/src/dxvk/dxvk_format.cpp b/src/dxvk/dxvk_format.cpp
+index 674da9b3..b5f5cb1b 100644
+--- a/src/dxvk/dxvk_format.cpp
++++ b/src/dxvk/dxvk_format.cpp
+@@ -575,15 +575,28 @@ namespace dxvk {
+ 
+     // VK_FORMAT_A8_UNORM_KHR
+     { 1, A, VK_IMAGE_ASPECT_COLOR_BIT },
++
++    // VK_FORMAT_ASTC_4x4_UNORM_BLOCK
++    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlag::BlockCompressed,
++      VkExtent3D { 4, 4, 1 } },
++
++    // VK_FORMAT_ASTC_4x4_SRGB_BLOCK
++    { 16, RGBA, VK_IMAGE_ASPECT_COLOR_BIT,
++      DxvkFormatFlags(
++        DxvkFormatFlag::BlockCompressed,
++        DxvkFormatFlag::ColorSpaceSrgb),
++      VkExtent3D { 4, 4, 1 } },
+   }};
+   
+   
+-  const std::array<std::pair<VkFormat, VkFormat>, 5> g_formatGroups = {{
++  const std::array<std::pair<VkFormat, VkFormat>, 6> g_formatGroups = {{
+     { VK_FORMAT_UNDEFINED,                  VK_FORMAT_BC7_SRGB_BLOCK            },
+     { VK_FORMAT_G8B8G8R8_422_UNORM_KHR,     VK_FORMAT_B8G8R8G8_422_UNORM_KHR    },
+     { VK_FORMAT_A4R4G4B4_UNORM_PACK16,      VK_FORMAT_A4B4G4R4_UNORM_PACK16     },
+     { VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM,  VK_FORMAT_G8_B8R8_2PLANE_420_UNORM  },
+     { VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR,  VK_FORMAT_A8_UNORM_KHR              },
++    { VK_FORMAT_ASTC_4x4_UNORM_BLOCK,       VK_FORMAT_ASTC_4x4_SRGB_BLOCK       },
+   }};
+   
+   
+diff --git a/src/dxvk/dxvk_format.h b/src/dxvk/dxvk_format.h
+index 127d9911..81878e36 100644
+--- a/src/dxvk/dxvk_format.h
++++ b/src/dxvk/dxvk_format.h
+@@ -87,7 +87,7 @@ namespace dxvk {
+   };
+ 
+   /// Number of formats defined in lookup table  
+-  constexpr size_t DxvkFormatCount = 155;
++  constexpr size_t DxvkFormatCount = 157;
+ 
+   /// Format lookup table
+   extern const std::array<DxvkFormatInfo, DxvkFormatCount> g_formatInfos;
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index c58cfcd4..c9a56ceb 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1521,7 +1521,8 @@ namespace dxvk {
+     // resources.
+     VkDeviceSize maxUnusedMemory = pool.maxChunkSize;
+ 
+-    if (&pool == &type.mappedPool)
++    // On an integrated GPU this is the RAM every other process needs.
++    if (&pool == &type.mappedPool && !isUnifiedMemory())
+       maxUnusedMemory *= 4u;
+ 
+     // Factor current memory allocation into the decision to free chunks
+@@ -1745,6 +1746,11 @@ namespace dxvk {
+   }
+ 
+ 
++  bool DxvkMemoryAllocator::isUnifiedMemory() const {
++    return m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
++  }
++
++
+   VkDeviceSize DxvkMemoryAllocator::determineMaxChunkSize(
+     const DxvkMemoryType&       type,
+           bool                  mappable) const {
+@@ -1753,7 +1759,8 @@ namespace dxvk {
+     // Prefer smaller chunks for host-visible allocations in order to
+     // reduce the amount of address space required. We compensate for
+     // the smaller size by allowing more unused memory on these heaps.
+-    if (mappable)
++    // On an integrated GPU a chunk that is not full is lost RAM.
++    if (mappable || isUnifiedMemory())
+       size /= env::is32BitHostPlatform() ? 16u : 4u;
+ 
+     // Ensure that we can at least do 7  allocations to fill
+diff --git a/src/dxvk/dxvk_memory.h b/src/dxvk/dxvk_memory.h
+index bd7f685d..8fa61a14 100644
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -1413,6 +1413,8 @@ namespace dxvk {
+       const DxvkMemoryPool&       pool,
+             DxvkMemoryAllocationStats& stats);
+ 
++    bool isUnifiedMemory() const;
++
+     VkDeviceSize determineMaxChunkSize(
+       const DxvkMemoryType&       type,
+             bool                  mappable) const;

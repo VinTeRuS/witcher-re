@@ -203,9 +203,7 @@ C(op_delete_array) {
 }
 C(_calloc_crt) {
     uint64_t n = uint64_t(Arg(c, 0)) * Arg(c, 1);
-    uint32_t p = n < 0x80000000u ? HeapAlloc(uint32_t(n)) : 0;
-    if (p) memset(Str(p), 0, size_t(n));
-    Return(c, p);
+    Return(c, n < 0x80000000u ? HeapAllocZeroed(uint32_t(n)) : 0);
 }
 C(_realloc_crt) { Return(c, HeapRealloc(Arg(c, 0), Arg(c, 1))); }
 C(_msize) { Return(c, HeapSize(Arg(c, 0))); }

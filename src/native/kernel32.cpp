@@ -1539,9 +1539,8 @@ K(InterlockedIncrement) { Return(c, GuestAtomic(Arg(c, 0), 0, 1u) + 1, 1); }
 K(InterlockedExchangeAdd) { Return(c, GuestAtomic(Arg(c, 0), 0, Arg(c, 1)), 2); }
 const bool g_zero_heap = SettingInt("zero_heap", 0) != 0;
 uint32_t ZeroedAlloc(uint32_t size, bool zero) {
-    uint32_t p = HeapAlloc(size ? size : 1);
-    if (p && (zero || g_zero_heap)) memset(Ptr<void>(p), 0, size);  // zero_heap = 1: every allocation is zeroed (debug)
-    return p;
+    // zero_heap = 1: every allocation is zeroed (debug)
+    return zero || g_zero_heap ? HeapAllocZeroed(size ? size : 1) : HeapAlloc(size ? size : 1);
 }
 K(HeapAlloc) { Return(c, ZeroedAlloc(Arg(c, 2), Arg(c, 1) & 0x8u), 3); }  // HEAP_ZERO_MEMORY
 K(LocalAlloc) { Return(c, ZeroedAlloc(Arg(c, 1), Arg(c, 0) & 0x40u), 2); }  // LMEM_ZEROINIT

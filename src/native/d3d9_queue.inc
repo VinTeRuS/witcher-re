@@ -407,7 +407,10 @@ bool QOnUnlock(Ctx* c, uint32_t slot) {
     uint32_t guest;
     {
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
-        guest = g_shadows[{it->first, 0}].guest;
+        Shadow& s = g_shadows[{it->first, 0}];
+        guest = s.guest;
+        s.locked = false;
+        s.used = std::chrono::steady_clock::now();
     }
     uint32_t a[5] = {g, it->second.offset, it->second.size, it->second.flags, guest};
     g_q_locks.erase(it);

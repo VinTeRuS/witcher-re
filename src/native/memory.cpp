@@ -271,6 +271,14 @@ uint32_t HeapAlloc(uint32_t size) {
     return block + sizeof(Header);
 }
 
+// Large blocks are freshly mapped pages: already zero, and clearing them would commit every page. The engine asks for
+// some 500 MB of zeroed pools at startup and leaves most of them empty.
+uint32_t HeapAllocZeroed(uint32_t size) {
+    uint32_t p = HeapAlloc(size);
+    if (p && Ptr<Header>(p - sizeof(Header))->cls != kLarge) memset(Ptr<void>(p), 0, size);
+    return p;
+}
+
 void HeapFree(uint32_t addr) {
     if (!addr) return;
     uint32_t block = addr - sizeof(Header);
