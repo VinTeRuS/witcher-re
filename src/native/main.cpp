@@ -194,7 +194,7 @@ extern SDL_Window* g_sdl_window;
 // ---- performance counters and frame limiter (read by the on-screen overlay through JNI) ----
 namespace native {
 std::atomic<float> g_fps{0}, g_frame_ms{0};
-std::atomic<int> g_fps_limit{0};  // 0 = no limit (the swap interval still applies)
+std::atomic<int> g_fps_limit{-1};  // set in the settings panel while playing (0 = none); -1: the ini's value
 
 static long ResidentMiB() {
     long pages = 0, resident = 0;
@@ -211,8 +211,8 @@ static long ResidentMiB() {
 // usually gets there by itself, but a frame-bound thread that waits on the GPU looks idle to it now and then and
 // lands on a small core for a while. Setting big_cores (Android default 1).
 #ifdef __ANDROID__
-// The fast cores (cpu_capacity >= half of the largest); false when not big.LITTLE or unknown.
-static bool BigCoreSet(cpu_set_t* set, int* big_out, int* n_out) {
+// The cores with at least `percent` of the largest cpu_capacity; false when not big.LITTLE or unknown.
+static bool BigCoreSet(cpu_set_t* set, int* big_out, int* n_out, int percent) {
     int caps[64] = {}, max_cap = 0, n = 0;
     for (; n < 64; ++n) {
         char path[96];
@@ -227,7 +227,7 @@ static bool BigCoreSet(cpu_set_t* set, int* big_out, int* n_out) {
     CPU_ZERO(set);
     int big = 0;
     for (int i = 0; i < n; ++i) {
-        if (caps[i] * 2 >= max_cap) {
+        if (caps[i] * 100 >= max_cap * percent) {
             CPU_SET(i, set);
             ++big;
         }
@@ -236,10 +236,13 @@ static bool BigCoreSet(cpu_set_t* set, int* big_out, int* n_out) {
     *n_out = n;
     return big != 0 && big != n;
 }
-static bool PinTid(int tid, const char* what) {
+// The main thread takes the largest cores (50 %). The threads next to it may also use the middle ones: a Tensor G1 has
+// 160/498/1024, and at 50 % six busy threads shared its two largest cores.
+constexpr int kMainCores = 50, kHelperCores = 40;
+static bool PinTid(int tid, const char* what, int percent) {
     cpu_set_t set;
     int big = 0, n = 0;
-    if (!BigCoreSet(&set, &big, &n)) return false;
+    if (!BigCoreSet(&set, &big, &n, percent)) return false;
     int r = sched_setaffinity(tid, sizeof(set), &set);
     native::Log("thread %d%s%s pinned to %d of %d cores%s", tid, what ? " " : "", what ? what : "", big, n, r == 0 ? "" : " (failed)");
     return r == 0;
@@ -250,9 +253,9 @@ static bool BigCoresAllowed() {
 }
 #endif
 
-void PinToBigCores() {
+void PinToBigCores(const char* helper) {  // helper: the name of a thread next to the main one, or null
 #ifdef __ANDROID__
-    if (BigCoresAllowed()) PinTid(int(gettid()), nullptr);
+    if (BigCoresAllowed()) PinTid(int(gettid()), helper, helper ? kHelperCores : kMainCores);
 #endif
 }
 
@@ -287,7 +290,7 @@ void PinDxvkThreads() {
         if (strcmp(name, "dxvk-cs") && strcmp(name, "dxvk-submit") && strcmp(name, "dxvk-queue") && strcmp(name, "dxvk-frame")) continue;
         done.push_back(tid);
         ++found;
-        PinTid(tid, name);
+        PinTid(tid, name, kHelperCores);
         native::PerfHintAddThread(tid);
     }
     closedir(d);
@@ -398,7 +401,6 @@ static int RunGame(int argc, char** argv) {
     if (!PageAlloc(kExtraReserve, kExtraBase)) Fatal("cannot reserve the extra image address range");
     GuestThread* main_thread = AttachThread(0x989680);  // the exe's SizeOfStackReserve
     StartProfiler();  // cpu_profile = 1: sampled hot spots in the log
-    PinToBigCores();  // the game's main thread runs its whole frame: keep it on the fast cores
     // ADPF: the frame budget from fps_limit (60 when unlimited); Present reports each frame's work (d3d9.cpp).
     {
         int limit = SettingInt("fps_limit", 0);

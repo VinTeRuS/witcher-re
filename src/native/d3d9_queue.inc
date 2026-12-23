@@ -67,6 +67,7 @@ static const QSpec kQueued[] = {
 };
 
 constexpr uint32_t kRingSize = 1u << 20;  // small enough to stay in the last-level cache
+constexpr uint32_t kWakeBytes = kRingSize / 256;  // larger: the render thread waits longer; smaller: more wake-ups
 constexpr size_t kQSlots = 512;
 // `hook` sees the render thread's call first and may answer it (true); `replay` is what the worker runs for a record.
 struct QSlot { ImportFn fn, replay; const QSpec* spec; bool (*hook)(Ctx*, uint32_t); const char* name; bool free_thread, hook_only; std::atomic<uint32_t> waits; };
@@ -100,6 +101,7 @@ void QWake() {
 // Waits until the worker has done everything up to byte `upto`.
 void QWait(uint64_t upto) {
     if (g_q_tail.load(std::memory_order_acquire) >= upto) return;
+    std::atomic_thread_fence(std::memory_order_seq_cst);  // the worker sees the new head or this sees it asleep
     QWake();
     const auto t0 = std::chrono::steady_clock::now();
     for (uint32_t i = 0; g_q_tail.load(std::memory_order_acquire) < upto; ++i) {
@@ -188,8 +190,8 @@ bool QPush(uint32_t slot, const QSpec& s, uint32_t* a, uint32_t ret) {
             if (len[k]) g_q_hash_in = QHash(g_q_hash_in, Ptr<void>(a[s.ptr[k].arg]), len[k]);
     }
     g_q_head.store(head + size, std::memory_order_release);
-    // A wake-up missed here (no fence) costs at most the worker's 1 ms timeout; QWait always wakes.
-    if (g_q_sleep.load(std::memory_order_relaxed)) QWake();
+    // A sleeping worker is woken for a batch, not for each call; a smaller rest waits for QWait or the timeout.
+    if (g_q_sleep.load(std::memory_order_relaxed) && head + size - g_q_tail.load(std::memory_order_relaxed) >= kWakeBytes) QWake();
     return true;
 }
 
@@ -379,27 +381,22 @@ void QReplayUnlock(Ctx* c) {
 
 void QWorker() {
     tl_q_worker = true;
-    ::PinToBigCores();
+    ::PinToBigCores("d3d-queue");
+    PerfHintAddThread(int(gettid()));  // every frame waits for it
     pthread_setname_np(pthread_self(), "d3d-queue");
     static Ctx ctx;
     uint64_t tail = 0;
-    uint32_t idle = 0;
-    std::chrono::steady_clock::time_point since{};
     for (;;) {
         if (g_q_head.load(std::memory_order_acquire) == tail) {
-            // Spin only across the gaps inside a draw phase (50 us), then sleep.
-            if (!idle++) since = std::chrono::steady_clock::now();
-            if (idle % 64 || std::chrono::steady_clock::now() - since < std::chrono::microseconds(50)) { QPause(); continue; }
+            // No spinning: it cost more than the wake-ups, which kWakeBytes keeps few.
             g_q_sleep.store(1);
             if (g_q_head.load() == tail) {
-                // the short timeout covers a wake-up the render thread missed; the long one is for idle times
-                const timespec ts{0, std::chrono::steady_clock::now() - since < std::chrono::milliseconds(20) ? 1000000 : 20000000};
+                const timespec ts{0, 20000000};
                 syscall(SYS_futex, &g_q_sleep, FUTEX_WAIT_PRIVATE, 1, &ts, nullptr, 0);
             }
             g_q_sleep.store(0);
             continue;
         }
-        idle = 0;
         const uint32_t rec = g_ring + uint32_t(tail % kRingSize);
         QHead h;
         memcpy(&h, Ptr<void>(rec), sizeof h);

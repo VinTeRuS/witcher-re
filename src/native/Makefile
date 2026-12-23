@@ -101,9 +101,11 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 $(OUT)/$(BINARY): $(OBJS)
 	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0
 
-$(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h d3d9_gen.inc d3d9_queue.inc d3dx_queue.inc d3dx_queue_wraps.inc
+$(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+$(OUT)/d3d9.o: d3d9_gen.inc d3d9_queue.inc d3dx_queue.inc d3dx_queue_wraps.inc
 
 $(OUT)/gen/%.o: $(RECOMP_DIR)/%.c $(RUNTIME)/runtime.h $(RUNTIME)/runtime_fp.h $(RUNTIME)/runtime_simd.h
 	@mkdir -p $(dir $@)

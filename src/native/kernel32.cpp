@@ -704,6 +704,11 @@ K(CreateThread) {
         GuestThread* g = AttachThread(stack);
         tl_thread = t;
         t->host_tid = int(gettid());
+#ifdef __ANDROID__
+        cpu_set_t all;  // not the creator's cores (PinToBigCores)
+        memset(&all, 0xff, sizeof all);
+        sched_setaffinity(0, sizeof all, &all);
+#endif
         t->id = g->id;
         id.store(g->id);
         {

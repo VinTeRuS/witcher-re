@@ -36,11 +36,12 @@
 
 #include "win.h"
 
-void PinToBigCores();  // main.cpp
+void PinToBigCores(const char* helper);  // main.cpp
 void PinDxvkThreads();  // main.cpp
 namespace native {
 
 SDL_Window* g_sdl_window = nullptr;
+extern std::atomic<int> g_fps_limit;  // main.cpp
 uint32_t HostWindow();
 void SendWindowSize();  // user32.cpp
 void ClientSize(int* w, int* h);     // user32.cpp
@@ -1184,10 +1185,11 @@ M(IDirect3DDevice9, Present) {
     ++g_present_count;
 #ifdef __ANDROID__
     // The game renders on its own thread, which is the busiest one: it belongs on the big cores and in the hint session.
+    // Not earlier: threads inherit the pinning (DXVK's shader compilers would share those two or three cores).
     static thread_local bool joined = false;
     if (!joined) {
         joined = true;
-        ::PinToBigCores();
+        ::PinToBigCores(nullptr);
         PerfHintAddThread(int(gettid()));
     }
 #endif
@@ -1196,16 +1198,15 @@ M(IDirect3DDevice9, Present) {
     ApiLog(frame);
     if (frame == 300) VulkanDriverConfirm();  // the chosen Vulkan driver and DXVK work on this phone
     // ADPF: how long this frame's work took (from the end of the previous Present to now, before any pacing sleep).
-    {
-        static auto work_start = std::chrono::steady_clock::now();
-        auto now = std::chrono::steady_clock::now();
-        PerfHintFrame(std::chrono::duration_cast<std::chrono::nanoseconds>(now - work_start).count());
-        work_start = now;
-    }
+    static auto work_start = std::chrono::steady_clock::now();
+    const int64_t work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - work_start).count();
+    PerfHintFrame(work_ns);
     // fps_limit (witcherre.ini, the settings panel's presets): frames are paced to at most that rate, which keeps a
     // phone cooler (and its clocks up longer) when the game would otherwise run unevenly above it.
     {
-        static const int limit = SettingInt("fps_limit", 0);
+        const int live = g_fps_limit.load(std::memory_order_relaxed);
+        static const int saved = SettingInt("fps_limit", 0);
+        const int limit = live >= 0 ? live : saved;
         static auto next = std::chrono::steady_clock::now();
         if (limit > 0) {
             auto now = std::chrono::steady_clock::now();
@@ -1241,9 +1242,9 @@ M(IDirect3DDevice9, Present) {
             clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
             const double proc_s = double(ts.tv_sec) + double(ts.tv_nsec) / 1e9;
             const double frames = double(frame - last_frame ? frame - last_frame : 1);
-            Log("perf: render thread %.1f ms of CPU a frame (%.0f%% busy), all threads %.1f ms a frame (%.2f cores)",
+            Log("perf: render thread %.1f ms of CPU a frame (%.0f%% busy), all threads %.1f ms a frame (%.2f cores), last frame's work %.1f ms",
                 (thread_s - last_thread) * 1000.0 / frames, 100.0 * (thread_s - last_thread) / secs,
-                (proc_s - last_proc) * 1000.0 / frames, (proc_s - last_proc) / secs);
+                (proc_s - last_proc) * 1000.0 / frames, (proc_s - last_proc) / secs, double(work_ns) / 1e6);
             last_thread = thread_s;
             last_proc = proc_s;
             Log("perf: frame %llu, %.1f fps, lock copies %llu MB in %llu locks, %llu ms, occlusion not ready %u, cube-face draws dropped %u, shadow draws dropped %u", (unsigned long long)frame, double(frame - last_frame) / secs,
@@ -1279,6 +1280,7 @@ M(IDirect3DDevice9, Present) {
         dst = &bars;
     }
     HRESULT hr = GuardedPresent([&] { return dev->Present(Ptr<RECT>(Arg(c, 1)), dst, nullptr, nullptr); });
+    work_start = std::chrono::steady_clock::now();  // waiting for the GPU or the screen in Present is not work
     Return(c, uint32_t(hr), 5);
 }
 // Sampler state passes through; the first 200000 calls are tallied once to log the filtering the engine asks for
