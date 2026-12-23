@@ -70,7 +70,7 @@ constexpr uint32_t kRingSize = 1u << 20;  // small enough to stay in the last-le
 constexpr uint32_t kWakeBytes = kRingSize / 256;  // larger: the render thread waits longer; smaller: more wake-ups
 constexpr size_t kQSlots = 512;
 // `hook` sees the render thread's call first and may answer it (true); `replay` is what the worker runs for a record.
-struct QSlot { ImportFn fn, replay; const QSpec* spec; bool (*hook)(Ctx*, uint32_t); const char* name; bool free_thread, hook_only; std::atomic<uint32_t> waits; };
+struct QSlot { ImportFn fn, replay; const QSpec* spec; bool (*hook)(Ctx*, uint32_t); const char* name; bool free_thread, hook_only; std::atomic<uint32_t> waits; uint64_t wait_ns; };
 QSlot g_qs[kQSlots];
 int g_q_mode = 0;
 thread_local bool tl_q_worker = false;  // the worker's own device calls (from d3dx) run directly
@@ -104,6 +104,7 @@ void QWait(uint64_t upto) {
     std::atomic_thread_fence(std::memory_order_seq_cst);  // the worker sees the new head or this sees it asleep
     QWake();
     const auto t0 = std::chrono::steady_clock::now();
+    MainWait wait(kWaitQueue);
     for (uint32_t i = 0; g_q_tail.load(std::memory_order_acquire) < upto; ++i) {
         if (i < 200) QPause();
         else {  // sleep: spinning here costs as much CPU time as doing the work on this thread
@@ -219,7 +220,11 @@ void QFindImplicit(IDirect3DDevice9* dev) {
     if (SUCCEEDED(dev->GetDepthStencilSurface(&s)) && s) { g_q_implicit.insert(s); s->Release(); }
 }
 
+struct QIssued { uint64_t upto; bool end; };
+std::unordered_map<uint32_t, QIssued> g_q_issued;  // the last Issue of each query (QOnGetData); render thread only
+
 void QForgetState() {
+    g_q_issued.clear();
     for (QBound& b : g_sh_rt) b.known = false;
     g_sh_ds.known = g_sh_vp_known = false;
 }
@@ -323,6 +328,49 @@ bool QOnRelease(Ctx* c, uint32_t slot) {
     g_q_released.push_back(g);
     g_q_released_upto = g_q_head.load(std::memory_order_relaxed);
     Return(c, 0, 1);
+    return true;
+}
+
+// GetData drains the whole ring, although the query it asks about was mostly issued a frame ago. Once the worker has
+// passed that Issue(END) the result can be read beside it: without D3DGETDATA_FLUSH DXVK only reads this query's own
+// state, no device call. A ready result is what the drained call would return; "not ready" takes the old way.
+bool QOnIssue(Ctx* c, uint32_t slot) {
+    uint32_t a[2] = {Arg(c, 0), Arg(c, 1)};
+    const bool end = a[1] & D3DISSUE_END;
+    QPush(slot, *g_qs[slot].spec, a, R32(c->esp));  // two words: always fits
+    g_q_issued[a[0]] = {g_q_head.load(std::memory_order_relaxed), end};
+    Return(c, D3D_OK, 2);
+    return true;
+}
+bool QOnCreateQuery(Ctx*, uint32_t) { g_q_issued.clear(); return false; }  // a wrapper address may be reused
+bool QOnGetData(Ctx* c, uint32_t) {
+    static const bool direct = SettingInt("query_direct", 1) != 0;
+    const auto it = g_q_issued.find(Arg(c, 0));
+    if (!direct || it == g_q_issued.end() || !it->second.end) return false;
+    auto* q = Host<IDirect3DQuery9>(Arg(c, 0));
+    if (q->GetType() != D3DQUERYTYPE_OCCLUSION) return false;
+    // Where the game is told "not ready" as it is (Android), that needs no drained ring either: phones answer so about
+    // four times a frame. Every 64th in a row goes the old way, whose flush ends a loop that waits for the result.
+    static const bool honest = OcclusionHonest();
+    static uint32_t misses = 0;
+    auto not_ready = [&] {
+        if (!honest || (++misses & 63) == 0) return false;
+        g_occ_pending.fetch_add(1, std::memory_order_relaxed);
+        g_occ_pending_total.fetch_add(1, std::memory_order_relaxed);
+        Return(c, S_FALSE, 4);
+        return true;
+    };
+    // Not replayed yet: whether it gets a made-up answer (QueryIssued) is not known then.
+    if (g_q_tail.load(std::memory_order_acquire) < it->second.upto) return !SkipOcclusionPass() && not_ready();
+    const uint32_t out = Arg(c, 1), size = Arg(c, 2);
+    if (!out || size < 4) return false;
+    std::lock_guard<std::mutex> lock(g_query_mutex);
+    QueryState& st = g_queries[q];
+    if (st.faked) W32(out, 1000u);
+    else if (HRESULT r = q->GetData(Ptr<void>(out), size, 0); r != S_OK) return r == S_FALSE && not_ready();
+    else st.last = R32(out);
+    misses = 0;
+    Return(c, D3D_OK, 4);
     return true;
 }
 
@@ -434,7 +482,11 @@ void QPresented() {
     last = std::chrono::steady_clock::now();
     std::string line;
     for (QSlot& q : g_qs)
-        if (uint32_t n = q.waits.exchange(0)) line += " " + std::string(q.name + 6) + " " + std::to_string(double(n) / double(frames)).substr(0, 6);
+        if (uint32_t n = q.waits.exchange(0)) {
+            line += " " + std::string(q.name + 6) + " " + std::to_string(double(n) / double(frames)).substr(0, 6) + " (" +
+                    std::to_string(q.wait_ns / 1e6 / double(frames)).substr(0, 4) + " ms)";
+            q.wait_ns = 0;
+        }
     for (auto& [flags, n] : g_q_sync_locks) line += " lock-flags-" + std::to_string(flags) + " " + std::to_string(double(n) / double(frames)).substr(0, 6);
     g_q_sync_locks.clear();
     Log("d3d queue: waits per frame:%s; waited %.2f ms, %.0f wakes a frame", line.c_str(), g_q_waited_ns / 1e6 / double(frames),
@@ -460,14 +512,16 @@ template <size_t N> void QCall(Ctx* c) {
                 return;
             }
         }
-    } else if (q.hook == QOnSetRenderTarget || q.hook == QOnSetDepthStencil || q.hook == QOnSetViewport || q.hook == QOnApply || q.hook == QOnReset) {
+    } else if (q.hook == QOnSetRenderTarget || q.hook == QOnSetDepthStencil || q.hook == QOnSetViewport || q.hook == QOnApply || q.hook == QOnReset || q.hook == QOnIssue || q.hook == QOnCreateQuery) {
         g_sh_stale.store(true);  // the shadows are the render thread's: it drops them itself
     }
     if (q.free_thread) { q.fn(c); return; }
     const uint64_t head = g_q_head.load(std::memory_order_acquire);
     if (g_q_tail.load(std::memory_order_acquire) < head) {
         q.waits.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t before = g_q_waited_ns;
         QWait(head);
+        q.wait_ns += g_q_waited_ns - before;
     }
     const uint32_t self_arg = Arg(c, 0), created = strstr(q.name, "::CreateDevice") ? Arg(c, 6) : 0;  // read before the handler pops them
     const bool present = !strcmp(q.name + strlen(q.name) - 9, "::Present");
@@ -498,6 +552,9 @@ ImportFn QWrap(const char* name, ImportFn fn) {
     for (const QSpec& s : kQueued)
         if (!strcmp(s.name, name)) q.spec = &s;
     static const struct { const char* name; bool (*hook)(Ctx*, uint32_t); ImportFn replay; } hooks[] = {
+        {"IDirect3DQuery9::Issue", QOnIssue, nullptr},
+        {"IDirect3DQuery9::GetData", QOnGetData, nullptr},
+        {"IDirect3DDevice9::CreateQuery", QOnCreateQuery, nullptr},
         {"IDirect3DDevice9::SetRenderTarget", QOnSetRenderTarget, nullptr},
         {"IDirect3DDevice9::SetDepthStencilSurface", QOnSetDepthStencil, nullptr},
         {"IDirect3DDevice9::SetViewport", QOnSetViewport, nullptr},

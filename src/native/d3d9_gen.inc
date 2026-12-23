@@ -359,7 +359,8 @@ static void h_IDirect3DSurface9_PreLoad(Ctx* c) { Host<IDirect3DSurface9>(Arg(c,
 static void h_IDirect3DSurface9_GetType(Ctx* c) { auto r = Host<IDirect3DSurface9>(Arg(c, 0))->GetType();  Return(c, (uint32_t)r, 1); }
 void Manual_IDirect3DSurface9_GetContainer(Ctx* c);
 static void h_IDirect3DSurface9_GetContainer(Ctx* c) { Manual_IDirect3DSurface9_GetContainer(c); }
-static void h_IDirect3DSurface9_GetDesc(Ctx* c) { auto r = Host<IDirect3DSurface9>(Arg(c, 0))->GetDesc(reinterpret_cast<D3DSURFACE_DESC*>(Ptr<void>(Arg(c, 1))));  Return(c, (uint32_t)r, 2); }
+void Manual_IDirect3DSurface9_GetDesc(Ctx* c);
+static void h_IDirect3DSurface9_GetDesc(Ctx* c) { Manual_IDirect3DSurface9_GetDesc(c); }
 void Manual_IDirect3DSurface9_LockRect(Ctx* c);
 static void h_IDirect3DSurface9_LockRect(Ctx* c) { Manual_IDirect3DSurface9_LockRect(c); }
 void Manual_IDirect3DSurface9_UnlockRect(Ctx* c);

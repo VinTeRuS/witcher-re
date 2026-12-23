@@ -34,6 +34,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "dxt.h"
 #include "win.h"
 
 void PinToBigCores(const char* helper);  // main.cpp
@@ -530,78 +531,12 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
     return a;
 }
 
-// ---- DXT decoding into A8R8G8B8 (memory order B, G, R, A) ----
-void Rgb565(uint16_t c, uint8_t out[4]) {
-    out[2] = uint8_t(((c >> 11) & 31) * 255 / 31);
-    out[1] = uint8_t(((c >> 5) & 63) * 255 / 63);
-    out[0] = uint8_t((c & 31) * 255 / 31);
-    out[3] = 255;
-}
-
-// Colour block (DXT1 semantics when `dxt1`, else always four colours) -> 16 BGRA pixels.
-void DecodeColorBlock(const uint8_t* b, bool dxt1, uint8_t px[16][4]) {
-    uint16_t c0 = uint16_t(b[0] | b[1] << 8), c1 = uint16_t(b[2] | b[3] << 8);
-    uint8_t pal[4][4];
-    Rgb565(c0, pal[0]);
-    Rgb565(c1, pal[1]);
-    if (c0 > c1 || !dxt1) {
-        for (int k = 0; k < 4; ++k) {
-            pal[2][k] = uint8_t((2 * pal[0][k] + pal[1][k] + 1) / 3);
-            pal[3][k] = uint8_t((pal[0][k] + 2 * pal[1][k] + 1) / 3);
-        }
-    } else {
-        for (int k = 0; k < 4; ++k) pal[2][k] = uint8_t((pal[0][k] + pal[1][k]) / 2);
-        pal[3][0] = pal[3][1] = pal[3][2] = pal[3][3] = 0;  // transparent black
-    }
-    uint32_t idx = uint32_t(b[4] | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24);
-    for (int i = 0; i < 16; ++i) memcpy(px[i], pal[(idx >> (2 * i)) & 3], 4);
-}
-
-void DecodeBlock(D3DFORMAT f, const uint8_t* b, uint8_t px[16][4]) {
-    if (f == D3DFMT_DXT1) {
-        DecodeColorBlock(b, true, px);
-    } else if (f == D3DFMT_DXT2 || f == D3DFMT_DXT3) {
-        DecodeColorBlock(b + 8, false, px);
-        for (int i = 0; i < 16; ++i) px[i][3] = uint8_t(((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
-    } else {  // DXT4/5: interpolated alpha
-        DecodeColorBlock(b + 8, false, px);
-        uint8_t a[8] = {b[0], b[1]};
-        if (a[0] > a[1]) {
-            for (int i = 1; i < 7; ++i) a[i + 1] = uint8_t(((7 - i) * a[0] + i * a[1] + 3) / 7);
-        } else {
-            for (int i = 1; i < 5; ++i) a[i + 1] = uint8_t(((5 - i) * a[0] + i * a[1] + 2) / 5);
-            a[6] = 0;
-            a[7] = 255;
-        }
-        uint64_t bits = 0;
-        for (int i = 0; i < 6; ++i) bits |= uint64_t(b[2 + i]) << (8 * i);
-        for (int i = 0; i < 16; ++i) px[i][3] = a[(bits >> (3 * i)) & 7];
-    }
-}
-
-// Guest DXT data (`rows` block rows of `pitch` bytes) -> host BGRA pixels of a w x h region.
+// ---- DXT decoding into A8R8G8B8 (dxt.h) ----
+// Guest DXT data (rows of blocks `pitch` bytes apart) -> host pixels of a w x h region.
 void DecodeDxt(D3DFORMAT f, const uint8_t* src, UINT pitch, UINT w, UINT h, uint8_t* dst, INT dst_pitch,
                D3DFORMAT dst_format) {
-    const bool packed16 = dst_format == D3DFMT_A1R5G5B5;
-    UINT bw = (w + 3) / 4, bh = (h + 3) / 4, bytes = BlockBytes(f);
-    uint8_t px[16][4];
-    for (UINT by = 0; by < bh; ++by) {
-        for (UINT bx = 0; bx < bw; ++bx) {
-            DecodeBlock(f, src + by * pitch + bx * bytes, px);
-            for (UINT y = 0; y < 4 && by * 4 + y < h; ++y) {
-                for (UINT x = 0; x < 4 && bx * 4 + x < w; ++x) {
-                    const uint8_t* p = px[y * 4 + x];
-                    if (packed16) {  // B, G, R, A -> A1R5G5B5
-                        uint16_t v = uint16_t((p[3] >= 128 ? 0x8000 : 0) | (p[2] >> 3) << 10 | (p[1] >> 3) << 5 |
-                                              (p[0] >> 3));
-                        memcpy(dst + INT(by * 4 + y) * dst_pitch + (bx * 4 + x) * 2, &v, 2);
-                    } else {
-                        memcpy(dst + INT(by * 4 + y) * dst_pitch + (bx * 4 + x) * 4, p, 4);
-                    }
-                }
-            }
-        }
-    }
+    const auto rows = f == D3DFMT_DXT1 ? dxt::Rows<1> : f == D3DFMT_DXT2 || f == D3DFMT_DXT3 ? dxt::Rows<3> : dxt::Rows<5>;
+    rows(src, pitch, w, h, dst, dst_pitch, dst_format == D3DFMT_A1R5G5B5, 0, (h + 3) / 4);
 }
 
 // ---- locks of adapted textures ----
@@ -676,6 +611,23 @@ void ForgetResource(void* host) {
         if (it->second.guest) HeapFree(it->second.guest);
         it = g_adapted_locks.erase(it);
     }
+}
+
+// D3DXCreateTextureFromFileInMemoryEx copies a DXT file's blocks through GetSurfaceLevel. While it runs (below),
+// those surfaces show the guest's format like the texture itself; otherwise D3DX sees A8R8G8B8 and converts every
+// pixel in software (15 s of the first level load).
+thread_local bool t_dxt_surfaces = false;
+struct SurfaceLevel {
+    IDirect3DSurface9* surface;
+    IDirect3DTexture9* texture;
+    UINT level;
+};
+thread_local std::vector<SurfaceLevel> t_surfaces;
+
+const SurfaceLevel* AdaptedSurface(void* surface) {
+    for (const SurfaceLevel& s : t_surfaces)
+        if (s.surface == surface) return &s;
+    return nullptr;
 }
 
 // Guest view of a level description: guest size and format.
@@ -799,6 +751,7 @@ M(IDirect3DDevice9, GetDisplayMode) {
 bool WaitForWindow(int seconds);  // below, with the surface state
 
 M(IDirect3D9, CreateDevice) {
+    PerfMainThread();
     D3DPRESENT_PARAMETERS pp = ToHost(Arg(c, 5));
     IDirect3DDevice9* dev = nullptr;
     // The Vulkan surface needs the window on screen: if the player switched to another app during startup, the
@@ -1123,6 +1076,13 @@ void QueryIssued(IDirect3DQuery9* q, uint32_t flags) {
     std::lock_guard<std::mutex> lock(g_query_mutex);
     g_queries[q].faked = g_rt_is_occlusion && SkipOcclusionPass();
 }
+bool OcclusionHonest() {
+#ifdef __ANDROID__
+    return SettingInt("query_occlusion_honest", 1) != 0;
+#else
+    return SettingInt("query_occlusion_honest", 0) != 0;
+#endif
+}
 M(IDirect3DQuery9, GetData) {
     static thread_local uint32_t misses = 0;
 #ifdef __ANDROID__
@@ -1152,14 +1112,14 @@ M(IDirect3DQuery9, GetData) {
     // coronas through walls.
     // On by default on Android since 2026-11-13: on the desktop the engine polls each query about once a frame and
     // moves on when it is not ready (no spinning), so "not ready" costs nothing and the coronas stay behind walls.
-#ifdef __ANDROID__
-    static const bool occ_honest_setting = SettingInt("query_occlusion_honest", 1) != 0;
-#else
-    static const bool occ_honest_setting = SettingInt("query_occlusion_honest", 0) != 0;
-#endif
+    static const bool occ_honest_setting = OcclusionHonest();
     const bool occ_honest = type == D3DQUERYTYPE_OCCLUSION && (occ_honest_setting || g_ab == kAbOccWait);
     const bool wait_free = nowait && !occ_honest;
-    HRESULT r = q->GetData(Ptr<void>(Arg(c, 1)), Arg(c, 2), wait_free ? 0 : flags);
+    HRESULT r;
+    {
+        MainWait w(kWaitQuery);
+        r = q->GetData(Ptr<void>(Arg(c, 1)), Arg(c, 2), wait_free ? 0 : flags);
+    }
     if (r == S_FALSE && occ_honest) { g_occ_pending.fetch_add(1, std::memory_order_relaxed); g_occ_pending_total.fetch_add(1, std::memory_order_relaxed); }
     if (r == S_OK && st && Arg(c, 1) && Arg(c, 2) >= 4) st->last = R32(Arg(c, 1));
     if (r == S_FALSE && wait_free) {
@@ -1174,6 +1134,7 @@ M(IDirect3DQuery9, GetData) {
     }
     if (r == S_FALSE) {
         ++misses;
+        MainWait w(kWaitQuery);
         if (misses > 256) std::this_thread::sleep_for(std::chrono::microseconds(100));
         else if (misses > 16) std::this_thread::yield();
     } else {
@@ -1198,6 +1159,7 @@ M(IDirect3DDevice9, Present) {
         PerfHintAddThread(int(gettid()));
     }
 #endif
+    PerfFrameTick();
     RtLog();
     uint64_t frame = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;  // the watchdog's frame counter (main.cpp)
     ApiLog(frame);
@@ -1206,6 +1168,14 @@ M(IDirect3DDevice9, Present) {
     static auto work_start = std::chrono::steady_clock::now();
     const int64_t work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - work_start).count();
     PerfHintFrame(work_ns);
+    {  // hitches (level loads): wall and CPU time of every frame over 200 ms
+        static double last_cpu = 0;
+        timespec ts{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        const double cpu = double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) / 1e6;
+        if (work_ns > 200000000) Log("slow frame %llu: %.0f ms, %.0f ms of CPU", (unsigned long long)frame, double(work_ns) / 1e6, cpu - last_cpu);
+        last_cpu = cpu;
+    }
     // fps_limit (witcherre.ini, the settings panel's presets): frames are paced to at most that rate, which keeps a
     // phone cooler (and its clocks up longer) when the game would otherwise run unevenly above it.
     {
@@ -1215,7 +1185,10 @@ M(IDirect3DDevice9, Present) {
         static auto next = std::chrono::steady_clock::now();
         if (limit > 0) {
             auto now = std::chrono::steady_clock::now();
-            if (now < next) std::this_thread::sleep_until(next);
+            if (now < next) {
+                MainWait w(kWaitLimit);
+                std::this_thread::sleep_until(next);
+            }
             next = std::max(now, next) + std::chrono::microseconds(1000000 / limit);
         }
     }
@@ -1255,6 +1228,7 @@ M(IDirect3DDevice9, Present) {
             Log("perf: frame %llu, %.1f fps, lock copies %llu MB in %llu locks, %llu ms, occlusion not ready %u, cube-face draws dropped %u, shadow draws dropped %u", (unsigned long long)frame, double(frame - last_frame) / secs,
                 (unsigned long long)(g_shadow_bytes.exchange(0) >> 20), (unsigned long long)g_shadow_calls.exchange(0), (unsigned long long)(g_shadow_ns.exchange(0) / 1000000),
                 g_occ_pending_total.exchange(0), g_env_skipped.exchange(0), g_shadow_skipped.exchange(0));
+            PerfReport(frames);
             last = now;
             last_frame = frame;
         }
@@ -1284,7 +1258,10 @@ M(IDirect3DDevice9, Present) {
         bars = {bx, by, bx + bw, by + bh};
         dst = &bars;
     }
-    HRESULT hr = GuardedPresent([&] { return dev->Present(Ptr<RECT>(Arg(c, 1)), dst, nullptr, nullptr); });
+    HRESULT hr = GuardedPresent([&] {
+        MainWait w(kWaitPresent);
+        return dev->Present(Ptr<RECT>(Arg(c, 1)), dst, nullptr, nullptr);
+    });
     work_start = std::chrono::steady_clock::now();  // waiting for the GPU or the screen in Present is not work
     Return(c, uint32_t(hr), 5);
 }
@@ -1354,17 +1331,43 @@ void GetContainerImpl(Ctx* c) {
 M(IDirect3DSurface9, GetContainer) { GetContainerImpl<IDirect3DSurface9>(c); }
 M(IDirect3DVolume9, GetContainer) { GetContainerImpl<IDirect3DVolume9>(c); }
 
+M(IDirect3DSurface9, GetDesc) {
+    auto* s = Host<IDirect3DSurface9>(Arg(c, 0));
+    auto* d = Ptr<D3DSURFACE_DESC>(Arg(c, 1));
+    HRESULT hr = s->GetDesc(d);
+    if (const SurfaceLevel* l = AdaptedSurface(s); l && SUCCEEDED(hr))
+        if (const TexAdapt* ad = AdaptOf(l->texture)) AdaptDesc(*ad, l->level, d);
+    Return(c, uint32_t(hr), 2);
+}
 M(IDirect3DSurface9, LockRect) {
     auto* s = Host<IDirect3DSurface9>(Arg(c, 0));
     const RECT* rect = Ptr<RECT>(Arg(c, 2));
+    if (const SurfaceLevel* l = AdaptedSurface(s)) {
+        if (const TexAdapt* a = AdaptOf(l->texture)) {
+            TexAdapt copy = *a;
+            HRESULT hr = AdaptedLockRect(l->texture, l->level, copy, l->level, rect, Arg(c, 3), Arg(c, 1),
+                                         [&](UINT, D3DLOCKED_RECT* lr) { return s->LockRect(lr, rect, Arg(c, 3)); });
+            Return(c, uint32_t(hr), 4);
+            return;
+        }
+    }
     D3DLOCKED_RECT lr;
-    HRESULT hr = s->LockRect(&lr, rect, Arg(c, 3));
+    HRESULT hr;
+    {
+        MainWait w(kWaitLock);
+        hr = s->LockRect(&lr, rect, Arg(c, 3));
+    }
     D3DSURFACE_DESC desc;
     s->GetDesc(&desc);
     LockRectCommon(c, s, 0, hr, lr, desc, rect, Arg(c, 3), Arg(c, 1), 4);
 }
 M(IDirect3DSurface9, UnlockRect) {
     auto* s = Host<IDirect3DSurface9>(Arg(c, 0));
+    bool host_locked = true;
+    if (const SurfaceLevel* l = AdaptedSurface(s); l && AdaptedUnlock(l->texture, l->level, &host_locked)) {
+        Return(c, host_locked ? uint32_t(s->UnlockRect()) : 0u, 1);
+        return;
+    }
     ShadowUnlock(s, 0);
     Return(c, uint32_t(s->UnlockRect()), 1);
 }
@@ -1463,6 +1466,12 @@ M(IDirect3DTexture9, GetSurfaceLevel) {
     UINT level = Arg(c, 1);
     IDirect3DSurface9* surf = nullptr;
     HRESULT hr = t->GetSurfaceLevel(a ? (level >= a->skip ? level - a->skip : 0) : level, &surf);
+    // shortcut: not with dropped mip levels (phones under 7 GB), where levels share one host surface; unverified there.
+    if (SUCCEEDED(hr) && a && a->decode && !a->skip && t_dxt_surfaces) {
+        t_surfaces.erase(std::remove_if(t_surfaces.begin(), t_surfaces.end(),
+                                        [&](const SurfaceLevel& s) { return s.surface == surf; }), t_surfaces.end());
+        t_surfaces.push_back({surf, t, level});
+    }
     W32(Arg(c, 2), SUCCEEDED(hr) ? Wrap(surf) : 0);
     Return(c, uint32_t(hr), 3);
 }
@@ -1485,13 +1494,18 @@ M(IDirect3DTexture9, LockRect) {
         TexAdapt copy = *a;
         HRESULT hr = AdaptedLockRect(t, level, copy, level, rect, Arg(c, 4), Arg(c, 2),
                                      [&](UINT host_level, D3DLOCKED_RECT* lr) {
+                                         MainWait w(kWaitLock);
                                          return t->LockRect(host_level, lr, rect, Arg(c, 4));
                                      });
         Return(c, uint32_t(hr), 5);
         return;
     }
     D3DLOCKED_RECT lr;
-    HRESULT hr = t->LockRect(level, &lr, rect, Arg(c, 4));
+    HRESULT hr;
+    {
+        MainWait w(kWaitLock);
+        hr = t->LockRect(level, &lr, rect, Arg(c, 4));
+    }
     D3DSURFACE_DESC desc;
     t->GetLevelDesc(level, &desc);
     LockRectCommon(c, t, level, hr, lr, desc, rect, Arg(c, 4), Arg(c, 2), 5);
@@ -1517,13 +1531,18 @@ M(IDirect3DCubeTexture9, LockRect) {
         TexAdapt copy = *a;
         HRESULT hr = AdaptedLockRect(t, face * 64 + level, copy, level, rect, Arg(c, 5), Arg(c, 3),
                                      [&](UINT host_level, D3DLOCKED_RECT* lr) {
+                                         MainWait w(kWaitLock);
                                          return t->LockRect(D3DCUBEMAP_FACES(face), host_level, lr, rect, Arg(c, 5));
                                      });
         Return(c, uint32_t(hr), 6);
         return;
     }
     D3DLOCKED_RECT lr;
-    HRESULT hr = t->LockRect(D3DCUBEMAP_FACES(face), level, &lr, rect, Arg(c, 5));
+    HRESULT hr;
+    {
+        MainWait w(kWaitLock);
+        hr = t->LockRect(D3DCUBEMAP_FACES(face), level, &lr, rect, Arg(c, 5));
+    }
     D3DSURFACE_DESC desc;
     t->GetLevelDesc(level, &desc);
     LockRectCommon(c, t, face * 64 + level, hr, lr, desc, rect, Arg(c, 5), Arg(c, 3), 6);
@@ -1587,7 +1606,11 @@ void BufferLock(Ctx* c) {
     uint32_t offset = Arg(c, 1), size = Arg(c, 2), out = Arg(c, 3);
     DWORD flags = Arg(c, 4);
     void* p = nullptr;
-    HRESULT hr = b->Lock(offset, size, &p, flags);
+    HRESULT hr;
+    {
+        MainWait w(kWaitLock);
+        hr = b->Lock(offset, size, &p, flags);
+    }
     if (SUCCEEDED(hr)) {
         Desc d;
         b->GetDesc(&d);
@@ -2289,3 +2312,37 @@ std::string DebugTexture(uint32_t guest) {
 }  // namespace native
 
 #include "d3dx_queue.inc"
+
+// D3DXCreateTextureFromFileInMemoryEx (d3dx9_35, wrapped in the Makefile): a DXT file that brings its whole mip chain
+// and is taken as it is (every size, format and level argument left to D3DX) only needs its blocks copied.
+namespace {
+using namespace native;
+bool CopiesDxtBlocks(const uint8_t* file, uint32_t size) {
+    uint32_t h[32];
+    if (size < sizeof h) return false;
+    memcpy(h, file, sizeof h);
+    if (h[0] != MAKEFOURCC('D', 'D', 'S', ' ') || h[28]) return false;  // caps2: cube or volume
+    const uint32_t height = h[3], width = h[4], mips = h[7], fourcc = h[21];
+    if (fourcc != MAKEFOURCC('D', 'X', 'T', '1') && fourcc != MAKEFOURCC('D', 'X', 'T', '3') &&
+        fourcc != MAKEFOURCC('D', 'X', 'T', '5'))
+        return false;
+    if (width < 4 || height < 4 || (width & (width - 1)) || (height & (height - 1))) return false;  // D3DX resizes those
+    uint32_t full = 1;
+    for (uint32_t s = width > height ? width : height; s > 1; s >>= 1) ++full;
+    return mips >= full;  // missing levels are filtered from the decoded ones, as before
+}
+}  // namespace
+
+extern "C" void __real_f_101f1875(Ctx* c);
+extern "C" void __wrap_f_101f1875(Ctx* c) {
+    // (device, data, size, width, height, levels, usage, format, pool, filter, mipfilter, key, info, palette, out)
+    bool defaults = true;
+    for (int i : {3, 4, 5}) defaults &= R32(c->esp + 4 + 4 * i) == 0xffffffffu;  // D3DX_DEFAULT
+    const uint32_t format = R32(c->esp + 4 + 4 * 7);
+    const bool outer = t_dxt_surfaces;
+    t_dxt_surfaces = g_decode_dxt && defaults && format == 0xfffffffdu &&  // D3DFMT_FROM_FILE
+                     CopiesDxtBlocks(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
+    __real_f_101f1875(c);
+    t_dxt_surfaces = outer;
+    t_surfaces.clear();
+}

@@ -2,6 +2,7 @@
 // the host address space at kGuestBase (RECOMP_FLAT_MEMORY, RECOMP_GUEST_BASE): a guest address is an offset into it.
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <atomic>
 #include <cstdarg>
@@ -167,6 +168,27 @@ extern const char* g_data_dir;  // Android: the app's external files folder; nul
 // ---- settings (config.cpp): witcherre.ini, overridden by WITCHERRE_<KEY> environment variables ----
 std::string Setting(const char* key, const char* def);
 int SettingInt(const char* key, int def);
+
+// What the main (rendering) thread waits for, for the perf log lines (profiler.cpp). Wall time of the leaf call that
+// can block; other threads are not timed.
+enum WaitCause { kWaitQueue, kWaitPresent, kWaitLimit, kWaitLock, kWaitQuery, kWaitSleep, kWaitObject, kWaitCs, kWaitCauses };
+extern thread_local bool tl_main_thread;
+extern uint64_t g_wait_ns[kWaitCauses], g_wait_count[kWaitCauses];  // written by the main thread only
+struct MainWait {
+    WaitCause cause;
+    std::chrono::steady_clock::time_point t0;
+    explicit MainWait(WaitCause c) : cause(c) {
+        if (tl_main_thread) t0 = std::chrono::steady_clock::now();
+    }
+    ~MainWait() {
+        if (!tl_main_thread) return;
+        g_wait_ns[cause] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        ++g_wait_count[cause];
+    }
+};
+void PerfMainThread();         // the calling thread renders: its waits are counted, setting profile = 1 samples it
+void PerfFrameTick();          // every Present of that thread
+void PerfReport(double frames);  // with the other perf lines
 
 // Android performance hints (perf_hint.cpp): frame budget and per-frame work for the system's CPU clocking.
 void PerfHintStart(int fps_target);

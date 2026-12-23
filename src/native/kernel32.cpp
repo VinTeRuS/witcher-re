@@ -256,6 +256,7 @@ template <typename Pred>
 bool WaitKernel(std::unique_lock<std::mutex>& lock, uint32_t ms, KObject* const* objs, size_t n, Pred pred) {
     if (pred()) return true;
     if (ms == 0) return false;
+    MainWait w(kWaitObject);
     thread_local KWaiter self;
     for (size_t i = 0; i < n; ++i)
         if (objs[i]) objs[i]->waiters.push_back(&self);
@@ -813,6 +814,7 @@ K(ExitThread) {
 }
 K(Sleep) {
     uint32_t ms = Arg(c, 0);
+    MainWait w(kWaitSleep);
     if (ms == 0) std::this_thread::yield();
     else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     Return(c, 0, 1);
@@ -869,7 +871,11 @@ K(InitializeCriticalSection) {
 }
 K(DeleteCriticalSection) { Return(c, 0, 1); }
 K(EnterCriticalSection) {
-    CriticalSection(Arg(c, 0))->lock();
+    std::recursive_mutex* m = CriticalSection(Arg(c, 0));
+    if (!m->try_lock()) {
+        MainWait w(kWaitCs);
+        m->lock();
+    }
     Return(c, 0, 1);
 }
 K(LeaveCriticalSection) {

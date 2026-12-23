@@ -39,6 +39,10 @@ RECOMP_OPT := -O2
 # arm64 is weakly ordered: guest memory accesses get x86-like ordering (runtime.h RECOMP_TSO); tso=0 to measure.
 TSO ?= 1
 RECOMP_EXTRA := $(if $(filter 1,$(TSO)),-DRECOMP_TSO)
+# The exe's code does not test the alignment of its accesses: main.cpp emulates the unaligned ones (SIGBUS), functions
+# where they are common are listed in tools/recomp/game.py. The DLLs (codecs, packed data) keep the test.
+TSO_FAULT ?= 1
+$(OUT)/gen/%.o: RECOMP_EXTRA += $(if $(filter 1,$(TSO_FAULT)),-DRECOMP_TSO_FAULT)
 DEP_INCLUDES := -I$(DEPS)/include
 LDFLAGS := -shared -Wl,-Bsymbolic -static-libstdc++ -Wl,--no-undefined -L$(DEPS)/lib -ldxvk_d3d9 -lSDL2 -llog -landroid
 # Adreno: Turnip and libadrenotools from android/build-turnip.sh (arm64 only; built without them otherwise).
@@ -48,7 +52,7 @@ DEP_INCLUDES += -I$(TURNIP)/include -DWITCHERRE_ADRENOTOOLS
 LDFLAGS += -L$(TURNIP)/lib -ladrenotools -llinkernsbypass -ldl \
            -Wl,--defsym=android_get_device_api_level=witcherre_device_api_level
 # The driver probe program (turnip_probe.cpp): API 29 like libadrenotools, plain ARMv8.0 so one build runs on all.
-EXTRA := $(OUT)/libturnipprobe.so
+EXTRA = $(OUT)/libturnipprobe.so  # = : PGO= changes OUT below
 endif
 BINARY := libmain.so
 else
@@ -59,14 +63,14 @@ OUT ?= ../../build/native
 DXVK_LIB ?= $(DXVK)/build-native/src/d3d9
 TARGET_FLAGS :=
 DEP_INCLUDES :=
-LDFLAGS := -pthread -L$(DXVK_LIB) -Wl,-rpath,$(DXVK_LIB) -ldxvk_d3d9 -lSDL2
+LDFLAGS := -pthread -rdynamic -L$(DXVK_LIB) -Wl,-rpath,$(DXVK_LIB) -ldxvk_d3d9 -lSDL2
 BINARY := witcher-native
 endif
 
 # d3dx_queue.inc's wrappers around ID3DXEffect (generated list).
 LDFLAGS += $(shell cat d3dx_queue.wraps)
 
-# Profile-guided optimisation (clang): PGO=gen builds an instrumented libmain that writes files/witcher.profraw every
+# Profile-guided optimisation (clang front-end counters; training run: tools/pgo_train.sh): PGO=gen builds an instrumented libmain that writes files/witcher.profraw every
 # 60 s while playing (d3d9.cpp); merge with llvm-profdata into PGO_DATA and build again with PGO=use.
 PGO ?=
 PGO_DATA ?= ../../build/pgo/witcher.profdata
@@ -77,14 +81,19 @@ LDFLAGS += -fprofile-instr-generate
 OUT := $(OUT)-pgogen
 endif
 ifeq ($(PGO),use)
-RECOMP_EXTRA += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
-CXXFLAGS += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
+# One section per function: lld then orders them by the call graph profile that clang records from PGO_DATA.
+RECOMP_EXTRA += -ffunction-sections
+CXXFLAGS += -ffunction-sections
+# Code the training never ran (fights, other levels) is not made smaller at the cost of its speed.
+PGO_KEEP_SPEED := $(if $(filter android,$(PLATFORM)),-mllvm -pgso=false)
+RECOMP_EXTRA += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date $(PGO_KEEP_SPEED)
+CXXFLAGS += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date $(PGO_KEEP_SPEED)
 OUT := $(OUT)-pgo
 endif
 
 SRCS := main.cpp memory.cpp loader.cpp imports.cpp runtime.cpp thread.cpp kernel32.cpp msvcrt.cpp user32.cpp \
         advapi32.cpp misc.cpp d3d9.cpp input.cpp dinput.cpp gamepad.cpp config.cpp watchdog.cpp vulkan_driver.cpp \
-        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp
+        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp strcmp.cpp
 EXTRA_IMAGES := d3dx9_35 msvcp80 commonlibs mss32 binkw32 mssmp3 mssogg mssdsp
 GEN := $(wildcard $(RECOMP_DIR)/*.c)
 GENX := $(foreach i,$(EXTRA_IMAGES),$(wildcard ../../build/recomp/$(i)/*.c))
@@ -99,9 +108,9 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 
 # --wrap: scene.cpp and anim.cpp replace these guest functions.
 $(OUT)/$(BINARY): $(OBJS)
-	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0
+	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0,--wrap=f_101f1875,--wrap=f_007f1f20
 
-$(OUT)/%.o: %.cpp guest.h cores.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
+$(OUT)/%.o: %.cpp guest.h cores.h dxt.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
