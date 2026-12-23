@@ -29,32 +29,75 @@ inline uint64_t CoreMask(const int* rank, int n, int percent, bool from_freq) {
     return picked == n ? 0 : mask;
 }
 
+// The main thread's cores under the clocks the system allows right now (a thermal limiter cuts scaling_max_freq).
+// speed[i]: allowed speed of core i, 0 = unknown. base: its cores when nothing is limited; fast: every non-little
+// core; now: what it has. When the top cluster has become slower than another fast one, it leaves the top cluster
+// and may use the fastest of the others; 5 % margins both ways keep it from flipping. No data: base.
+inline uint64_t MainCores(const int* rank, const int64_t* speed, int n, uint64_t base, uint64_t fast, uint64_t now) {
+    int hi = 0;
+    for (int i = 0; i < n; ++i)
+        if (rank[i] > hi) hi = rank[i];
+    uint64_t top = 0;
+    int64_t top_speed = 0, other_speed = 0;
+    for (int i = 0; i < n && i < 64; ++i) {
+        if (hi > 0 && rank[i] == hi) {
+            top |= 1ull << i;
+            if (speed[i] > top_speed) top_speed = speed[i];
+        } else if (fast >> i & 1) {
+            if (speed[i] > other_speed) other_speed = speed[i];
+        }
+    }
+    if (!top_speed || !other_speed || top_speed * 100 >= other_speed * (now == base ? 95 : 105)) return base;
+    uint64_t mask = base & ~top;
+    for (int i = 0; i < n && i < 64; ++i)
+        if ((fast & ~top) >> i & 1 && speed[i] == other_speed) mask |= 1ull << i;
+    return mask;
+}
+
+// Speed of a core allowed to clock up to `khz`: with capacities, per-clock speed is capacity / maximum clock; without
+// them the clock is all there is to compare.
+inline int64_t AllowedSpeed(int64_t khz, int cap, int max_khz, bool from_freq) {
+    if (from_freq) return khz;
+    return max_khz > 0 ? khz * cap / max_khz : 0;
+}
+
+inline int ReadCpu(int cpu, const char* file) {
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, file);
+    int v = 0;
+    if (FILE* f = fopen(path, "r")) {
+        if (fscanf(f, "%d", &v) != 1) v = 0;
+        fclose(f);
+    }
+    return v;
+}
+
+struct Cores {
+    int cap[64] = {}, freq[64] = {}, n = 0;
+    bool from_freq = true;  // capacities all equal or missing (some kernels report 1024 everywhere): ask the frequencies
+    const int* rank() const { return from_freq ? freq : cap; }
+};
+
+inline Cores ReadCores() {
+    Cores c;
+    for (; c.n < 64; ++c.n) {
+        c.cap[c.n] = ReadCpu(c.n, "cpu_capacity");
+        c.freq[c.n] = ReadCpu(c.n, "cpufreq/cpuinfo_max_freq");
+        if (!c.cap[c.n] && !c.freq[c.n]) break;
+    }
+    for (int i = 0, first = 0; i < c.n; ++i) {
+        if (!c.cap[i]) continue;
+        if (!first) first = c.cap[i];
+        if (c.cap[i] != first) c.from_freq = false;
+    }
+    return c;
+}
+
 // Reads this device's cores; *total = how many there are.
 inline uint64_t DeviceCoreMask(int percent, int* total) {
-    int cap[64] = {}, freq[64] = {}, n = 0;
-    auto read = [](int cpu, const char* file) {
-        char path[96];
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", cpu, file);
-        int v = 0;
-        if (FILE* f = fopen(path, "r")) {
-            if (fscanf(f, "%d", &v) != 1) v = 0;
-            fclose(f);
-        }
-        return v;
-    };
-    for (; n < 64; ++n) {
-        cap[n] = read(n, "cpu_capacity");
-        freq[n] = read(n, "cpufreq/cpuinfo_max_freq");
-        if (!cap[n] && !freq[n]) break;
-    }
-    *total = n;
-    // capacities all equal or missing (some kernels report 1024 everywhere): ask the frequencies
-    for (int i = 0, first = 0; i < n; ++i) {
-        if (!cap[i]) continue;
-        if (!first) first = cap[i];
-        if (cap[i] != first) return CoreMask(cap, n, percent, false);
-    }
-    return CoreMask(freq, n, percent, true);
+    const Cores c = ReadCores();
+    *total = c.n;
+    return CoreMask(c.rank(), c.n, percent, c.from_freq);
 }
 
 }  // namespace native

@@ -241,10 +241,8 @@ static long ResidentMiB() {
 // The main thread takes the cores with at least half the largest capacity. The threads next to it may use every core
 // but the little ones: a Tensor G1 has 160/498/1024, and at 50 % six busy threads shared its two largest cores.
 constexpr int kMainCores = 50, kHelperCores = 0;
-static bool PinTid(int tid, const char* what, int percent) {
-    int n = 0, big = 0;
-    const uint64_t mask = native::DeviceCoreMask(percent, &n);
-    if (!mask) return false;
+static bool PinMask(int tid, const char* what, uint64_t mask, int n) {
+    int big = 0;
     cpu_set_t set;
     CPU_ZERO(&set);
     for (int i = 0; i < n; ++i) {
@@ -257,6 +255,11 @@ static bool PinTid(int tid, const char* what, int percent) {
     native::Log("thread %d%s%s pinned to %d of %d cores%s", tid, what ? " " : "", what ? what : "", big, n, r == 0 ? "" : " (failed)");
     return r == 0;
 }
+static bool PinTid(int tid, const char* what, int percent) {
+    int n = 0;
+    const uint64_t mask = native::DeviceCoreMask(percent, &n);
+    return mask && PinMask(tid, what, mask, n);
+}
 static bool BigCoresAllowed() {
     // battery_saver: the scheduler picks the cores (the biggest ones draw several times the power per clock)
     return native::SettingInt("big_cores", 1) && !native::SettingInt("battery_saver", 0);
@@ -266,6 +269,27 @@ static bool BigCoresAllowed() {
 void PinToBigCores(const char* helper) {  // helper: the name of a thread next to the main one, or null
 #ifdef __ANDROID__
     if (BigCoresAllowed()) PinTid(int(gettid()), helper, helper ? kHelperCores : kMainCores);
+#endif
+}
+
+// Once a second from Present, on the main thread: when the thermal limiter has made the biggest cores slower than the
+// next ones, the main thread moves to those, and back when the big ones recover (cores.h MainCores).
+void FollowCpuLimits() {
+#ifdef __ANDROID__
+    if (!BigCoresAllowed()) return;
+    static const native::Cores c = native::ReadCores();
+    static const uint64_t all = c.n < 64 ? (1ull << c.n) - 1 : ~0ull;
+    // CoreMask's 0 is "not pinned": every core
+    static const uint64_t base = [] { uint64_t m = native::CoreMask(c.rank(), c.n, kMainCores, c.from_freq); return m ? m : all; }();
+    static const uint64_t fast = [] { uint64_t m = native::CoreMask(c.rank(), c.n, kHelperCores, c.from_freq); return m ? m : all; }();
+    static uint64_t now = base;
+    int64_t speed[64] = {};
+    for (int i = 0; i < c.n; ++i)
+        speed[i] = native::AllowedSpeed(native::ReadCpu(i, "cpufreq/scaling_max_freq"), c.cap[i], c.freq[i], c.from_freq);
+    const uint64_t want = native::MainCores(c.rank(), speed, c.n, base, fast, now);
+    if (want == now) return;
+    now = want;
+    PinMask(int(gettid()), want == base ? "(big cores recovered)" : "(big cores throttled)", want, c.n);
 #endif
 }
 
@@ -413,7 +437,7 @@ static int RunGame(int argc, char** argv) {
     StartProfiler();  // cpu_profile = 1: sampled hot spots in the log
     // ADPF: the frame budget from fps_limit (60 when unlimited); Present reports each frame's work (d3d9.cpp).
     {
-        int limit = SettingInt("fps_limit", 0);
+        int limit = SettingInt("fps_limit", kDefaultFpsLimit);
         PerfHintStart(limit > 0 ? limit : 60);
     }
     InitD3D9Bridge();
@@ -421,7 +445,10 @@ static int RunGame(int argc, char** argv) {
     SelectVulkanDriver();
     if (SettingInt("present_stats", 0)) setenv("DXVK_PRESENT_STATS", "1", 0);
     if (std::string hud = Setting("dxvk_hud", ""); !hud.empty()) setenv("DXVK_HUD", hud.c_str(), 1);
-    if (std::string dc = Setting("dxvk_config", ""); !dc.empty()) {
+    {
+        // Our DXVK 2.x: memory chunks of 16 MiB at most, so that less is allocated than used (older DXVKs ignore the
+        // key). The user's dxvk_config comes after it and wins.
+        std::string dc = "dxvk.maxMemoryChunkSize=16," + Setting("dxvk_config", "");
         for (char& ch : dc) ch = ch == ',' ? ';' : ch;
         setenv("DXVK_CONFIG", dc.c_str(), 0);
     }

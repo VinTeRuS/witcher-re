@@ -72,6 +72,13 @@ void BuildHash() {
 // Ctx of the guest code that most recently called out to the host on this thread/fiber; host callbacks into guest
 // code continue below its stack pointer.
 thread_local Ctx* tl_ctx = nullptr;
+// Every import call (D3D alone makes tens of thousands a frame) goes through it: the main thread's copy by address.
+uintptr_t g_ctx_thread = 0;
+Ctx** g_ctx_slot = nullptr;
+// noinline: inlined, the compiler fetched the thread_local first and then chose.
+__attribute__((noinline)) static Ctx*& OtherCtxSlot() { return tl_ctx; }
+static inline Ctx*& CtxSlot() { return ThreadSelf() == g_ctx_thread ? *g_ctx_slot : OtherCtxSlot(); }
+void CtxSlotForThisThread() { g_ctx_slot = &tl_ctx, g_ctx_thread = ThreadSelf(); }
 uint32_t g_engine_lo = 0, g_engine_hi = 0;
 
 }  // namespace native
@@ -198,15 +205,16 @@ static uint32_t FollowThunks(uint32_t target) {
 extern "C" void RecompDispatch(Ctx* ctx, uint32_t target) {
     // Import calls first (D3D alone makes 20 000-30 000 a frame): straight to the handler, no hash probes.
     if (native::InImportArea(target)) {
-        Ctx* saved = tl_ctx;
-        tl_ctx = ctx;
+        Ctx*& slot = CtxSlot();
+        Ctx* saved = slot;
+        slot = ctx;
         if (ImportFn fn = native::FastImport(target)) {
             fn(ctx);
-            tl_ctx = saved;
+            CtxSlot() = saved;  // looked up again: a fiber may come back on another thread
             return;
         }
         native::DispatchImport(ctx, target);
-        tl_ctx = saved;
+        CtxSlot() = saved;
         return;
     }
     if (RecompFn fn = RecompLookup(target)) {

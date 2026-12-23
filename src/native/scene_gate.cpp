@@ -1,10 +1,13 @@
 // Natively run or merged pieces of the engine's scene code (GATE_HOOKS in tools/recomp/game.py).
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "guest.h"
+#include "runtime_fp.h"
 
 using namespace native;
 
@@ -16,6 +19,12 @@ void f_005bfa80(Ctx* c);
 void f_005bfb70(Ctx* c);
 void f_005bfc60(Ctx* c);
 void f_005bfd50(Ctx* c);
+void f_005c0cf0(Ctx* c);
+void f_00763550(Ctx* c);
+void f_005970b0(Ctx* c);
+void f_007b02c0(Ctx* c);
+void f_00765cf0(Ctx* c);
+void f_008492e0(Ctx* c);
 }
 
 namespace {
@@ -30,19 +39,19 @@ const char* Text(uint32_t s) {  // the engine's string (strcmp.cpp)
 
 // The nodes of the area's tree that hold lights, in the engine's walking order, and the part of them under each node.
 // Valid during f_0059c880, which changes neither the tree nor the lights.
-thread_local bool t_walk = false;
+std::atomic<uintptr_t> g_walker{0};  // ThreadSelf() of the thread inside that call, asked at every node of every walk
 thread_local std::vector<uint32_t> t_lit;
 thread_local std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> t_under;
 
-void Collect(uint32_t node) {
+void Collect(uint32_t node, std::vector<uint32_t>& lit, std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>& under) {
     if (!node) return;
     const uint8_t flags = R8(node + 0x5c);
     if ((flags & 1) && !(flags & 2)) return;  // the walk stops at these; they are not in t_under
-    const uint32_t first = uint32_t(t_lit.size());
-    if (int32_t(R32(R32(node + 0x60) + 4)) > 0) t_lit.push_back(node);
-    Collect(R32(node + 0x10));
-    Collect(R32(node + 0x14));
-    t_under[node] = {first, uint32_t(t_lit.size())};
+    const uint32_t first = uint32_t(lit.size());
+    if (int32_t(R32(R32(node + 0x60) + 4)) > 0) lit.push_back(node);
+    Collect(R32(node + 0x10), lit, under);
+    Collect(R32(node + 0x14), lit, under);
+    under[node] = {first, uint32_t(lit.size())};
 }
 
 int Parts(Ctx* c, void (*fn)(Ctx*)) {
@@ -73,19 +82,19 @@ extern "C" int GateRelight(Ctx* c) {
         c->esp += 4;
         return 1;
     }
-    if (t_walk) return 0;  // the call below
+    if (g_walker.load(std::memory_order_relaxed) == ThreadSelf()) return 0;  // the call below
     t_lit.clear(), t_under.clear();
-    Collect(R32(c->ecx + 0x1b4));
-    t_walk = true;
+    Collect(R32(c->ecx + 0x1b4), t_lit, t_under);
+    g_walker.store(ThreadSelf(), std::memory_order_relaxed);
     f_0059c880(c);
-    t_walk = false;
+    g_walker.store(0, std::memory_order_relaxed);
     return 1;
 }
 
 // walk(node, fn, argument). For everything in the area f_0059c880 walks the nodes around it with one of four functions
 // that do nothing at a node without lights, which is nearly all of them.
 extern "C" int GateTreeWalk(Ctx* c) {
-    if (!t_walk) return 0;
+    if (g_walker.load(std::memory_order_relaxed) != ThreadSelf()) return 0;
     void (*fn)(Ctx*);
     switch (R32(c->esp + 8)) {
         case 0x5bfa80: fn = f_005bfa80; break;
@@ -139,14 +148,291 @@ extern "C" int GateArrayRemove(Ctx* c) {
     return 1;
 }
 
-// Entry of the visibility pass for one node of the area's tree (f_005c0cf0): fetches the node's objects together. They
-// lie all over the heap, and the pass used to wait for each in turn.
-extern "C" void HookPrefetchNode(Ctx* c) {
-    const uint32_t node = R32(c->esp + 4), leaf = node ? R32(node + 0x60) : 0;
-    const int count = leaf ? int(R32(leaf + 0x64)) : 0;
-    const uint32_t list = count > 1 ? R32(leaf + 0x60) : 0;
-    for (int i = 0; list && i < count && i < 24; ++i) {
-        const char* object = Ptr<char>(R32(list + 4 * uint32_t(i)));
-        for (int at : {0, 0xfc, 0x148}) __builtin_prefetch(object + at);
+namespace {
+const bool g_math_check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
+thread_local bool t_original[5];  // checking: the call underneath is the original's (what it calls is checked too)
+uint64_t g_checked[6], g_differ[6];
+
+void Count(int which, bool differs) {
+    static const char* const kNames[6] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list"};
+    g_differ[which] += differs;
+    const uint64_t n = ++g_checked[which];
+    if ((n & (n - 1)) == 0 || n % 100000 == 0 || differs)  // 1, 2, 4, ...: the rare ones show too
+        Log("math check: %s %llu/%llu differ", kNames[which], (unsigned long long)g_differ[which], (unsigned long long)n);
+}
+
+}  // namespace
+
+// The visibility pass for one node of the area's tree (f_005c0cf0: node, area, view planes). Most of its time went into
+// one list of the node's objects, each of them far away in memory, that are then found to be outside the view. They are
+// fetched together and tested here (the pass's own test); it gets the list without those it would skip.
+#pragma STDC FP_CONTRACT OFF
+extern "C" int GateVisibleNode(Ctx* c) {
+    static std::atomic<uint32_t> g_real{0};  // a guest esp: each thread's is in its own stack
+    const uint32_t esp = c->esp;
+    if (esp == g_real.load(std::memory_order_relaxed)) {  // the call below
+        g_real.store(0, std::memory_order_relaxed);
+        return 0;
     }
+    const uint32_t node = R32(esp + 4), planes = R32(esp + 12), leaf = node ? R32(node + 0x60) : 0;
+    const int count = leaf ? int(R32(leaf + 0x64)) : 0;
+    constexpr int kMax = 8192;
+    if (count <= 0 || count > kMax) return 0;
+    const uint32_t list = R32(leaf + 0x60);
+    auto fetch = [&](int i) {
+        const char* object = Ptr<char>(R32(list + 4 * uint32_t(i)));
+        for (int at : {0, 0x148}) __builtin_prefetch(object + at);
+    };
+    constexpr int kAhead = 12;
+    for (int i = 0; i < count && i < kAhead; ++i) fetch(i);
+    const float* plane = Ptr<float>(R32(planes));
+    const int plane_count = int(R32(planes + 4));
+    const uint32_t below = esp - 4 * uint32_t(count) - 16;  // on the guest's stack, where the pass gets it
+    int kept = 0;
+    for (int i = 0; i < count; ++i) {
+        if (i + kAhead < count) fetch(i + kAhead);
+        const uint32_t object = R32(list + 4 * uint32_t(i));
+        bool outside = false;
+        if (R32(R32(object) + 0xd0) == 0x5b7b90) {  // "always visible": this one is `return false`
+            const float* box = Ptr<float>(object + 0x140);  // the largest corner, then the smallest
+            for (int k = 0; k < plane_count && !outside; ++k) {
+                const float* p = plane + 4 * k;
+                const float x = p[0] > 0 ? box[0] : box[3], y = p[1] > 0 ? box[1] : box[4], z = p[2] > 0 ? box[2] : box[5];
+                outside = p[0] * x + p[1] * y + p[2] * z + p[3] > 0;
+            }
+        }
+        if (!outside) W32(below + 4 * uint32_t(kept++), object);
+    }
+    if (kept == count) return 0;
+    const uint32_t frame = below - 16;
+    for (uint32_t k = 0; k < 16; k += 4) W32(frame + k, R32(esp + k));
+    W32(leaf + 0x60, below);
+    W32(leaf + 0x64, uint32_t(kept));
+    g_real.store(frame, std::memory_order_relaxed);
+    c->esp = frame;
+    std::vector<uint32_t> given;
+    if (g_math_check) given.assign(Ptr<uint32_t>(below), Ptr<uint32_t>(below) + kept);
+    f_005c0cf0(c);
+    if (g_math_check) {  // the pass got every object it would not skip, in order, and the list stayed as it was
+        int at = 0;
+        bool differs = memcmp(given.data(), Ptr<uint32_t>(below), 4 * size_t(kept)) != 0;
+        for (int i = 0; i < count; ++i) {
+            const uint32_t object = R32(list + 4 * uint32_t(i));
+            if (at < kept && given[at] == object) ++at;
+        }
+        Count(5, differs || at != kept);
+    }
+    W32(leaf + 0x60, list);
+    W32(leaf + 0x64, uint32_t(count));
+    c->esp = esp + 4;
+    return 1;
+}
+
+// Three small functions of the engine that relighting, adding objects and drawing go through millions of times, in
+// native code with the original's order of operations. WITCHERRE_MATH_CHECK=1 runs both and counts differences.
+namespace {
+// f_00763550: v turned by the quaternion q. `out` may be `v`: it is written and read in the original's order.
+void Rotate(const float* q, const float* v, float* out) {
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    const float xy = x * y, yy = y * y, xz = x * z, xw = x * w, zy = z * y, wy = w * y, ww = w * w, wz = w * z, zz = z * z;
+    const float m00 = 1.0f - (ww + zz) * 2.0f, m02 = (xz + wy) * 2.0f, m01 = (zy - xw) * 2.0f;
+    const float first = m00 * v[0] + m02 * v[2];
+    const float v1 = v[1];
+    out[0] = first + m01 * v1;
+    const float v2 = v[2];
+    const float second = (1.0f - (ww + yy) * 2.0f) * v1 + (wz - xy) * 2.0f * v2;
+    const float v0 = v[0];
+    out[1] = second + (xw + zy) * 2.0f * v0;
+    const float third = (1.0f - (zz + yy) * 2.0f) * v2 + (wz + xy) * 2.0f * v1;
+    out[2] = third + (wy - xz) * 2.0f * v0;
+}
+
+// f_005970b0(max, min, centre, turn, plane): the signed distance of the box's furthest corner from the plane.
+double BoxDistance(uint16_t cw, uint32_t max, uint32_t min, uint32_t centre, uint32_t turn, const float* plane) {
+    const float* at = Ptr<float>(centre);
+    const float d = at[2] * plane[2] + at[1] * plane[1] + at[0] * plane[0] + plane[3];
+    const float* t = Ptr<float>(turn);
+    const float q[4] = {t[0] * -1.0f, t[1], t[2], t[3]};
+    float n[3];
+    Rotate(q, plane, n);
+    const float* hi = Ptr<float>(max);
+    const float* lo = Ptr<float>(min);
+    const float x = n[0] > 0 ? hi[0] : lo[0], y = n[1] > 0 ? hi[1] : lo[1], z = n[2] > 0 ? hi[2] : lo[2];
+    auto x87 = [cw](double v) { return X87PrecisionCW(cw, v); };
+    return x87(x87(x87(x87(double(x) * n[0]) + x87(double(y) * n[1])) + x87(double(z) * n[2])) + d);
+}
+
+// f_007b02c0(node, max, min, centre, turn): the deepest node of the area's tree that holds the whole box.
+uint32_t DeepestNode(Ctx* c) {
+    uint32_t node = R32(c->esp + 4);
+    const uint32_t max = R32(c->esp + 8), min = R32(c->esp + 12), centre = R32(c->esp + 16), turn = R32(c->esp + 20);
+    const double edge = double(*Ptr<float>(0xbc1488));
+    while (!(R8(node + 0x58) & 3)) {
+        const float* p = Ptr<float>(node);
+        const float other[4] = {-0.0f - p[0], -0.0f - p[1], -0.0f - p[2], -0.0f - p[3]};
+        if (BoxDistance(c->fpu_cw, max, min, centre, turn, other) >= edge) node = R32(node + 0x10);
+        else if (BoxDistance(c->fpu_cw, max, min, centre, turn, p) >= edge) node = R32(node + 0x14);
+        else break;
+    }
+    return node;
+}
+}  // namespace
+
+extern "C" int GateQuatRotate(Ctx* c) {
+    if (g_math_check && t_original[0]) return 0;
+    const uint32_t out = R32(c->esp + 4), in = R32(c->esp + 8);
+    float q[4];
+    memcpy(q, Ptr<float>(c->ecx), sizeof q);
+    if (g_math_check) {
+        float mine[3], before[3];
+        memcpy(before, Ptr<float>(in), sizeof before);
+        memcpy(mine, before, sizeof mine);
+        Rotate(q, in == out ? mine : before, mine);
+        t_original[0] = true;
+        f_00763550(c);
+        t_original[0] = false;
+        Count(0, memcmp(mine, Ptr<float>(out), sizeof mine) != 0);
+        return 1;
+    }
+    Rotate(q, Ptr<float>(in), Ptr<float>(out));
+    c->eax = out, c->ecx = in;
+    c->esp += 12;
+    return 1;
+}
+
+extern "C" int GateBoxDistance(Ctx* c) {
+    if (g_math_check && t_original[1]) return 0;
+    const double d = BoxDistance(c->fpu_cw, R32(c->esp + 4), R32(c->esp + 8), R32(c->esp + 12), R32(c->esp + 16),
+                                 Ptr<float>(R32(c->esp + 20)));
+    if (g_math_check) {
+        t_original[1] = true;
+        f_005970b0(c);
+        t_original[1] = false;
+        Count(1, memcmp(&d, &c->st[c->st_top & 7], sizeof d) != 0);
+        return 1;
+    }
+    c->st_top = (c->st_top + 7) & 7;
+    c->st[c->st_top] = d;
+    c->esp += 4;
+    return 1;
+}
+
+extern "C" int GateDeepestNode(Ctx* c) {
+    if (g_math_check && t_original[2]) return 0;
+    const uint32_t node = DeepestNode(c);
+    if (g_math_check) {
+        t_original[2] = true;
+        f_007b02c0(c);
+        t_original[2] = false;
+        Count(2, node != c->eax);
+        return 1;
+    }
+    c->eax = node;
+    c->esp += 4;
+    return 1;
+}
+
+// Seen in the phone's slow frames: finding the walkmesh triangle under a point (paths of characters that appear), and in
+// an autosave the UTF-8 test of its texts.
+namespace {
+// f_007628c0: is the point inside the triangle, seen from above (x87 at the control word's precision).
+bool InTriangle(uint16_t cw, const float* p, const float* a, const float* b, const float* c) {
+    auto r = [cw](double v) { return X87PrecisionCW(cw, v); };
+    const double px = p[0], py = p[1], ax = a[0], ay = a[1], bx = b[0], by = b[1], cx = c[0], cy = c[1];
+    const double edge = *Ptr<double>(0xbbed18);
+    if (!(r(r(r(px - ax) * r(ay - by)) + r(r(bx - ax) * r(py - ay))) >= edge)) return false;
+    if (!(r(r(r(px - bx) * r(by - cy)) + r(r(py - by) * r(cx - bx))) >= edge)) return false;
+    return r(r(r(cy - ay) * r(px - cx)) + r(r(py - cy) * r(ax - cx))) >= edge;
+}
+
+// f_00765cf0(mesh in ecx; node, point): the triangle of the mesh's quadtree under the point, or -1. `leaf` gets the node
+// it was found in.
+uint32_t Triangle(uint16_t cw, uint32_t mesh, const float* point, uint32_t node, uint32_t* leaf) {
+    const float* n = Ptr<float>(node);
+    if (n[0] > point[0] || point[0] > n[3] || n[1] > point[1] || point[1] > n[4]) return 0xffffffffu;
+    if (R32(node + 0x24)) {
+        for (int k = 0; k < 4; ++k) {
+            const uint32_t found = Triangle(cw, mesh, point, R32(node + 0x24 + 4 * k), leaf);
+            if (found != 0xffffffffu) return found;
+        }
+        return 0xffffffffu;
+    }
+    const int count = int(R32(node + 0x1c));
+    const uint32_t list = R32(node + 0x18);
+    for (int i = 0; i < count; ++i) {
+        const uint32_t tri = R32(mesh + 0x88) + R32(list + 4 * uint32_t(i)) * 12;
+        auto vertex = [&](int k) { return Ptr<float>(R32(mesh + 0xa4) + R32(tri + 4 * k) * 12); };
+        if (InTriangle(cw, point, vertex(0), vertex(1), vertex(2))) {
+            *leaf = node;
+            return R32(list + 4 * uint32_t(i));
+        }
+    }
+    return 0xffffffffu;
+}
+
+// f_008492e0(text, end): is it legal UTF-8, the bytes inside <tags> aside.
+bool LegalUtf8(const uint8_t* p, const uint8_t* end) {
+    const int8_t* extra = Ptr<int8_t>(0xbca320);  // trailing bytes by first byte
+    bool tag = false;
+    while (p < end) {
+        const uint8_t lead = *p;
+        uint32_t more = uint16_t(int16_t(extra[lead]));
+        if (lead == '<') more = 0, tag = true;
+        else if (lead == '>') more = 0, tag = false;
+        else if (tag) more = 0;
+        if (more >= uint32_t(end - p)) return false;
+        if (!tag) {  // f_00848c40, the Unicode consortium's isLegalUTF8
+            if (more > 3) return false;
+            for (uint32_t k = more; k >= 2; --k)
+                if (p[k] < 0x80 || p[k] > 0xbf) return false;
+            if (more >= 1) {
+                const uint8_t a = p[1];
+                // ED and F4 have only an upper limit in the original
+                const uint8_t least = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : lead == 0xed || lead == 0xf4 ? 0 : 0x80;
+                const uint8_t most = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
+                if (a < least || a > most) return false;
+            }
+            if (lead >= 0x80 && lead < 0xc2) return false;
+            if (lead > 0xf4) return false;
+        }
+        p += more + 1;
+    }
+    return true;
+}
+}  // namespace
+
+extern "C" int GateTriangle(Ctx* c) {
+    if (g_math_check && t_original[3]) return 0;
+    const uint32_t mesh = c->ecx, node = R32(c->esp + 4), point = R32(c->esp + 8);
+    uint32_t leaf = 0;
+    const uint32_t found = Triangle(c->fpu_cw, mesh, Ptr<float>(point), node, &leaf);
+    const uint32_t last = R32(mesh + 0x38);
+    if (g_math_check) {
+        t_original[3] = true;
+        const uint32_t before = R32(last) ? R32(last + 4) : 0;
+        f_00765cf0(c);
+        t_original[3] = false;
+        Count(3, c->eax != found || (R32(last) && R32(last + 4) != (leaf ? leaf : before)));
+        return 1;
+    }
+    if (leaf && R32(last)) W32(last + 4, leaf);
+    c->eax = found;
+    c->esp += 12;
+    return 1;
+}
+
+extern "C" int GateUtf8(Ctx* c) {
+    if (g_math_check && t_original[4]) return 0;
+    const uint32_t text = R32(c->esp + 4), end = R32(c->esp + 8);
+    const bool legal = LegalUtf8(Ptr<uint8_t>(text), Ptr<uint8_t>(end));
+    if (g_math_check) {
+        t_original[4] = true;
+        f_008492e0(c);
+        t_original[4] = false;
+        Count(4, uint8_t(c->eax) != uint8_t(legal));
+        return 1;
+    }
+    c->eax = legal;
+    c->esp += 4;
+    return 1;
 }

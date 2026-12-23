@@ -49,7 +49,8 @@ public class TouchControls extends View {
     static final int K_FWD = KeyEvent.KEYCODE_W, K_BACK = KeyEvent.KEYCODE_S, K_LEFT = KeyEvent.KEYCODE_A,
             K_RIGHT = KeyEvent.KEYCODE_D, K_PAUSE = KeyEvent.KEYCODE_ESCAPE,
             K_DODGE = -1,  // not a key: a double tap of the direction Geralt moves in
-            K_WHEEL = -2;  // not a key: the wheel of signs and quick slots
+            K_WHEEL = -2,  // not a key: the wheel of signs and quick slots
+            K_FIGHT = -4;  // the wheel of swords and fighting styles
     static final int MOUSE_L = 1, MOUSE_R = 2;
 
     private static final float LOOK_GAIN = 0.7f;   // finger pixels -> mouse movement
@@ -96,19 +97,14 @@ public class TouchControls extends View {
         }
     }
 
-    // Right thumb: ATTACK in the corner; sign, the wheel and dodge on an arc around it; the three styles and the two
-    // swords on a second arc. Top (between the HUD's corners): the game menu, the gear, pause, items, map, MORE. MORE
+    // Right thumb: ATTACK in the corner; sign, the two wheels and dodge on an arc around it. Top (between the HUD's corners): the game menu, the gear, pause, items, map, MORE. MORE
     // opens a second row.
     private final Button[] buttons = {
         new Button("Attack|Удар|Удар", "sword", 0, MOUSE_L, true, 78, true, 78, 40, MAIN),
         new Button("Sign|Знак|Знак", "sign", 0, MOUSE_R, true, 178, true, 62, 29, MAIN),
         new Button("Wheel|Знаки|Знаки", "wheel", K_WHEEL, 0, true, 149, true, 149, 27, MAIN),
         new Button("Dodge|Уворот|Ухил", "dodge", K_DODGE, 0, true, 66, true, 180, 27, MAIN),
-        new Button("Group|Групповой|Груповий", "group", KeyEvent.KEYCODE_C, 0, true, 254, true, 72, 23, MAIN),
-        new Button("Strong|Силовой|Силовий", "strong", KeyEvent.KEYCODE_Z, 0, true, 238, true, 145, 23, MAIN),
-        new Button("Fast|Быстрый|Швидкий", "fast", KeyEvent.KEYCODE_X, 0, true, 199, true, 209, 23, MAIN),
-        new Button("Silver|Серебро|Срібло", "silver", KeyEvent.KEYCODE_E, 0, true, 131, true, 246, 23, MAIN),
-        new Button("Steel|Сталь|Сталь", "steel", KeyEvent.KEYCODE_Q, 0, true, 54, true, 252, 23, MAIN),
+        new Button("Fight|Бой|Бій", "steel", K_FIGHT, 0, true, 238, true, 122, 27, MAIN),
         new Button("Menu|Меню|Меню", "menu", K_PAUSE, 0, false, 205, false, 28, 20, MAIN),
         new Button("Pause|Пауза|Пауза", "pause", KeyEvent.KEYCODE_SPACE, 0, false, 305, false, 28, 20, MAIN),
         new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 355, false, 28, 20, MAIN),
@@ -121,9 +117,14 @@ public class TouchControls extends View {
         new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 455, false, 88, 20, MORE),
     };
 
-    // The wheel, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
-    private static final String[] WHEEL = {"Aard|Аард|Аард", "Quen|Квен|Квен", "Yrden|Ирден|Ірден", "Igni|Игни|Ігні",
+    // The wheels, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
+    private static final String[] SIGNS = {"Aard|Аард|Аард", "Quen|Квен|Квен", "Yrden|Ирден|Ірден", "Igni|Игни|Ігні",
             "Axii|Аксий|Аксій", "Slot 1|Слот 1|Слот 1", "Slot 2|Слот 2|Слот 2", "Slot 3|Слот 3|Слот 3"};  // keys 1 - 8
+    private static final String[] FIGHT = {"Steel|Стальной|Сталевий", "Silver|Серебро|Срібло", "Strong|Силовой|Силовий",
+            "Fast|Быстрый|Швидкий", "Group|Групповой|Груповий"};
+    private static final int[] FIGHT_KEYS = {KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_X,
+            KeyEvent.KEYCODE_C};
+    private String[] wheel = SIGNS;
     private static final float WHEEL_R = 86, WHEEL_ITEM = 25;  // dp
     private boolean wheelOpen, wheelMoved;
     private int wheelPointer = -1, wheelPick = -1;
@@ -161,7 +162,7 @@ public class TouchControls extends View {
         new Setting("Resolution|Разрешение|Роздільність", "render_height", new String[] {AUTO, "540p", "720p", "900p", "1080p"},
                 new int[] {-1, 540, 720, 900, 1080}, 0, true, true),
         new Setting("FPS limit|Лимит FPS|Ліміт FPS", "fps_limit", new String[] {OFF, "30", "45", "60"},
-                new int[] {0, 30, 45, 60}, 0, true, false),
+                new int[] {0, 30, 45, 60}, 3, true, false),  // default: kDefaultFpsLimit (guest.h)
         new Setting("Screen|Экран|Екран", "render_max_aspect", new String[] {"Full|Во весь экран|На весь екран", "16:9"},
                 new int[] {0, 1}, 0, true, true),
         new Setting("Texture detail|Чёткость текстур|Чіткість текстур", "texture_skip_mips",
@@ -245,10 +246,10 @@ public class TouchControls extends View {
 
     // ---- layout storage ----
     private void loadLayout() {
-        if (prefs.getInt("layout_ver", 0) < 3) {  // these defaults replace layouts saved before
+        if (prefs.getInt("layout_ver", 0) < 4) {  // these defaults replace layouts saved before
             SharedPreferences.Editor ed = prefs.edit();
             for (String k : prefs.getAll().keySet()) if (k.startsWith("pos") || k.startsWith("size") || k.startsWith("stick_")) ed.remove(k);
-            ed.putInt("layout_ver", 3).apply();
+            ed.putInt("layout_ver", 4).apply();
         }
         for (Button b : buttons) {
             b.customX = prefs.getFloat("pos" + b.name + "x", -1);
@@ -324,6 +325,7 @@ public class TouchControls extends View {
         density = context.getResources().getDisplayMetrics().density;
         prefs = context.getSharedPreferences("controls", Context.MODE_PRIVATE);
         for (Setting st : settings) st.index = Math.max(0, Math.min(st.values.length - 1, prefs.getInt("s_" + st.key, st.def)));
+        if (!prefs.contains("s_fps_limit")) forgetUnchosenFpsLimit();
         for (int i = 0; i < 20; i++) {
             leftArrows[i] = new RectF();
             rightArrows[i] = new RectF();
@@ -412,6 +414,10 @@ public class TouchControls extends View {
         postDelayed(() -> key(code, false), MIN_HOLD_MS);
     }
 
+    private static boolean isWheel(Button b) {
+        return b.key == K_WHEEL || b.key == K_FIGHT;
+    }
+
     private boolean visible(Button b) {
         return (b.ctx & MAIN) != 0 || moreOpen;
     }
@@ -425,7 +431,8 @@ public class TouchControls extends View {
             moreOpen = !moreOpen;
             return;
         }
-        if (b.key == K_WHEEL) {
+        if (isWheel(b)) {
+            wheel = b.key == K_FIGHT ? FIGHT : SIGNS;
             wheelOpen = true;
             wheelMoved = false;
             wheelPointer = pointer;
@@ -455,7 +462,7 @@ public class TouchControls extends View {
     private void release(Button b) {
         pointerButton.remove(b.pointer);
         b.pointer = -1;
-        if (b.key == 0 && b.mouse == 0 || b.key == K_WHEEL) return;
+        if (b.key == 0 && b.mouse == 0 || isWheel(b)) return;
         // The game reads keys once a frame: a tap shorter than that is never seen. Hold at least MIN_HOLD_MS.
         long left = b.downAt + MIN_HOLD_MS - SystemClock.uptimeMillis();
         if (left > 0) {
@@ -474,7 +481,7 @@ public class TouchControls extends View {
     private int wheelAt(float x, float y) {
         float dx = x - wheelX, dy = y - wheelY;
         if (Math.hypot(dx, dy) < WHEEL_R * 0.4f * density * scale) return -1;
-        return (int) Math.round(Math.toDegrees(Math.atan2(dx, -dy)) / 45 + 8) % 8;
+        return (int) Math.round(Math.toDegrees(Math.atan2(dx, -dy)) * wheel.length / 360 + wheel.length) % wheel.length;
     }
 
     private void closeWheel(int pick) {
@@ -482,7 +489,7 @@ public class TouchControls extends View {
         wheelPointer = wheelPick = -1;
         if (pick < 0) return;
         buzz();
-        tapKey(KeyEvent.KEYCODE_1 + pick);
+        tapKey(wheel == FIGHT ? FIGHT_KEYS[pick] : KeyEvent.KEYCODE_1 + pick);
     }
 
     private void startLook(int pointer, float x, float y) {
@@ -714,12 +721,12 @@ public class TouchControls extends View {
                 }
                 if (hit != null) {
                     press(hit, id);
-                    if (hit.key == K_WHEEL) {
+                    if (isWheel(hit)) {
                         wheelDownX = x;
                         wheelDownY = y;
                     }
                     // The thumb that attacks or casts also turns the camera.
-                    if (hit.right && hit.key != K_WHEEL && lookPointer < 0) startLook(id, x, y);
+                    if (hit.right && !isWheel(hit) && lookPointer < 0) startLook(id, x, y);
                 } else if (x < getWidth() * MOVE_AREA && y > getHeight() * 0.25f) {
                     if (stickPointer < 0) {
                         stickPointer = id;
@@ -841,6 +848,27 @@ public class TouchControls extends View {
             }
             applyUiSettings();
             return;
+        }
+    }
+
+    /**
+     * Older versions wrote "fps_limit = 0" along with any other setting while the player never chose a limit; dropped,
+     * so that the default applies. Runs before the engine reads the ini.
+     */
+    private void forgetUnchosenFpsLimit() {
+        File dir = getContext().getExternalFilesDir(null);
+        if (dir == null) return;
+        File ini = new File(dir, "witcherre.ini");
+        try {
+            if (!ini.exists()) return;
+            String text = new String(Files.readAllBytes(ini.toPath()), StandardCharsets.UTF_8);
+            String kept = text.replace("fps_limit = 0\n", "");
+            if (kept.equals(text)) return;
+            try (FileWriter w = new FileWriter(ini)) {
+                w.write(kept);
+            }
+        } catch (Exception ignored) {
+            // the engine keeps the old value
         }
     }
 
@@ -1059,13 +1087,13 @@ public class TouchControls extends View {
 
     private void drawWheel(Canvas c) {
         float u = density * scale;
-        for (int i = 0; i < WHEEL.length; i++) {
-            double t = Math.toRadians(45 * i);
+        for (int i = 0; i < wheel.length; i++) {
+            double t = Math.toRadians(360.0 * i / wheel.length);
             float x = wheelX + (float) Math.sin(t) * WHEEL_R * u, y = wheelY - (float) Math.cos(t) * WHEEL_R * u;
             disc(c, x, y, WHEEL_ITEM * u, i == wheelPick);
-            text.setTextSize(11.5f * u);
+            text.setTextSize((wheel == FIGHT ? 9 : 11.5f) * u);
             text.setColor(alpha(i == wheelPick ? 0xffffffff : TXT, 1f));
-            c.drawText(loc(WHEEL[i]), x, y + text.getTextSize() * 0.35f, text);
+            c.drawText(loc(wheel[i]), x, y + text.getTextSize() * 0.35f, text);
         }
     }
 
@@ -1276,13 +1304,13 @@ public class TouchControls extends View {
         }
         if (ui) {
             fill.setStyle(Paint.Style.FILL);
-            String[] side = {"ABC", null, Lang.tr("RMB", "ПКМ", "ПКМ"), "ESC", Lang.tr("VIEW", "ВИД", "ВИД")};
+            String[] side = {"ABC", null, Lang.tr("RMB", "ПКМ", "ПКМ"), Lang.tr("SKIP", "ПРОП.", "ПРОП."), Lang.tr("VIEW", "ВИД", "ВИД")};
             for (int i = 0; i < side.length; i++) {
                 if (side[i] == null) continue;
                 float sy = kbY + 44 * i * density;
                 disc(c, kbX, sy, 17 * density, i == 0 ? kbOn : i == 2 && rightTap);
                 text.setColor(alpha(TXT, 1f));
-                text.setTextSize(9.5f * density);
+                text.setTextSize((side[i].length() > 4 ? 8 : 9.5f) * density);
                 c.drawText(side[i], kbX, sy + text.getTextSize() * 0.35f, text);
             }
         } else {

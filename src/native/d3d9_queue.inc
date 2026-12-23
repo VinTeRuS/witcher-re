@@ -73,12 +73,12 @@ constexpr size_t kQSlots = 512;
 struct QSlot { ImportFn fn, replay; const QSpec* spec; bool (*hook)(Ctx*, uint32_t); const char* name; bool free_thread, hook_only; std::atomic<uint32_t> waits; uint64_t wait_ns; };
 QSlot g_qs[kQSlots];
 int g_q_mode = 0;
-thread_local bool tl_q_worker = false;  // the worker's own device calls (from d3dx) run directly
+std::atomic<uintptr_t> g_q_worker{0};  // the worker's own device calls (from d3dx) run directly
 uint32_t g_ring = 0;
 alignas(64) std::atomic<uint64_t> g_q_head{0};  // bytes published by the render thread
 alignas(64) std::atomic<uint64_t> g_q_tail{0};  // bytes the worker is done with
 alignas(64) std::atomic<uint32_t> g_q_sleep{0};  // the worker waits on this futex
-std::atomic<pid_t> g_q_producer{0};
+std::atomic<uintptr_t> g_q_producer{0};  // ThreadSelf() of the thread that records
 uint64_t g_q_tail_seen = 0, g_q_wakes = 0;  // the render thread's copy of g_q_tail
 uint64_t g_q_waited_ns = 0;  // wall time the render thread spent waiting
 uint64_t g_q_hash_in, g_q_hash_out;  // d3d_thread = 3
@@ -431,7 +431,7 @@ void QReplayUnlock(Ctx* c) {
 }
 
 void QWorker() {
-    tl_q_worker = true;
+    g_q_worker.store(ThreadSelf());
     ::PinToBigCores("d3d-queue");
     PerfHintAddThread(int(gettid()));  // every frame waits for it
     pthread_setname_np(pthread_self(), "d3d-queue");
@@ -502,8 +502,8 @@ void QPresented() {
 
 template <size_t N> void QCall(Ctx* c) {
     QSlot& q = g_qs[N];
-    if (!g_q_mode || tl_q_worker) { q.fn(c); return; }
-    static thread_local const pid_t self = gettid();
+    const uintptr_t self = ThreadSelf();
+    if (!g_q_mode || self == g_q_worker.load(std::memory_order_relaxed)) { q.fn(c); return; }
     if (g_q_producer.load(std::memory_order_relaxed) == self) {
         if (g_sh_stale.load(std::memory_order_relaxed) && g_sh_stale.exchange(false)) QForgetState();
         if (q.hook && q.hook(c, N)) return;

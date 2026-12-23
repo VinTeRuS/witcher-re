@@ -41,6 +41,7 @@
 
 void PinToBigCores(const char* helper);  // main.cpp
 void PinDxvkThreads();  // main.cpp
+void FollowCpuLimits();  // main.cpp
 namespace native {
 
 SDL_Window* g_sdl_window = nullptr;
@@ -355,7 +356,8 @@ void DropIdleBuffers(Map& map, typename Map::key_type& cursor) {
     for (int i = 0; i < 8 && it != map.end(); ++i, ++it) {
         cursor = it->first;
         auto& b = it->second;
-        if (b.locked || !b.guest || now - b.used < std::chrono::seconds(3)) continue;
+        // Small ones stay (a few MiB in all): long after loading the game copies low mip levels into other textures.
+        if (b.locked || !b.guest || b.capacity <= 1024 || now - b.used < std::chrono::seconds(3)) continue;
         HeapFree(b.guest);
         b.guest = b.capacity = 0;
     }
@@ -584,6 +586,7 @@ struct AdaptedLock {
     uint8_t* host = nullptr;            // locked host memory (decode target), null for dropped levels
     INT host_pitch = 0;
     bool locked = false;
+    bool discard = false;  // a read-only lock: nothing to carry back
     std::chrono::steady_clock::time_point used{};
 };
 std::map<std::pair<void*, uint32_t>, AdaptedLock> g_adapted_locks;
@@ -615,6 +618,7 @@ HRESULT AdaptedLockRect(void* tex, uint32_t sub, const TexAdapt& a, UINT level, 
     // those that log this if the engine ever does it (never seen in play).
     if (!l.guest && l.capacity == 0 && l.pitch) Log("texture %p level %u locked again after its buffer went", tex, level);
     l.locked = true;
+    l.discard = false;
     uint32_t size = pitch * rows;
     if (l.capacity < size) {
         if (l.guest) HeapFree(l.guest);
@@ -642,10 +646,10 @@ bool AdaptedUnlock(void* tex, uint32_t sub, bool* host_locked) {
     *host_locked = l.host != nullptr;
     l.locked = false;
     l.used = std::chrono::steady_clock::now();
-    if (l.host) {
+    if (l.host && !l.discard) {
         DecodeDxt(l.format, Ptr<uint8_t>(l.guest), l.pitch, l.width, l.height, l.host, l.host_pitch, l.decode_format);
-        l.host = nullptr;
     }
+    l.host = nullptr;
     return true;
 }
 
@@ -1195,8 +1199,30 @@ void RtLog();
 void ApiLog(uint64_t frame);
 void VulkanDriverConfirm();  // vulkan_driver.cpp
 void GpuFrame(IDirect3DDevice9* dev, uint64_t frame);
+// profile = 1: the engine's pause state, for the dialogues that freeze on a phone. Read-only; addresses are witcher.exe's.
+// internal = CClientExoApp::m_pcExoApp, +0x4f0 pause bits, +0x4f4 CExoLinkedList of objects a pause leaves running,
+// [[+0x48]+0x58]+0x2b8 the area's object count (BuildDialogPauseExclusionList picks the creatures out of that list).
+static void PauseDiag() {
+    static const bool on = SettingInt("profile", 0) != 0;
+    if (!on) return;
+    auto next = [](uint32_t p, uint32_t off) { return p ? R32(p + off) : 0u; };
+    const uint32_t in = next(next(next(0x00ee47c0u, 0), 0), 0x10);
+    if (!in) return;
+    static uint32_t last = 0;
+    static auto changed = std::chrono::steady_clock::now(), logged = changed;
+    const uint32_t state = R8(in + 0x4f0);
+    const auto now = std::chrono::steady_clock::now();
+    if (state == last && (!state || now - logged < std::chrono::seconds(5))) return;
+    Log("pause: state %u (was %u), area objects %u, left running %u, %.1f s since the last change", state, last,
+        next(next(next(in, 0x48), 0x58), 0x2b8), next(next(next(in, 0x4f4), 0), 8),
+        std::chrono::duration<double>(now - changed).count());
+    if (state != last) changed = now;
+    last = state;
+    logged = now;
+}
 M(IDirect3DDevice9, Present) {
     ++g_present_count;
+    PauseDiag();
 #ifdef __ANDROID__
     // The game renders on its own thread, which is the busiest one: it belongs on the big cores and in the hint session.
     // Not earlier: threads inherit the pinning (DXVK's shader compilers would share those two or three cores).
@@ -1225,11 +1251,11 @@ M(IDirect3DDevice9, Present) {
         last_cpu = cpu;
         PerfSlowFrame(frame, work_ns > 200000000);
     }
-    // fps_limit (witcherre.ini, the settings panel's presets): frames are paced to at most that rate, which keeps a
-    // phone cooler (and its clocks up longer) when the game would otherwise run unevenly above it.
+    // fps_limit (witcherre.ini, the settings panel's presets; 60 on Android when unset, 0 = none): frames are paced to
+    // at most that rate, which keeps a phone cooler (and its clocks up longer).
     {
         const int live = g_fps_limit.load(std::memory_order_relaxed);
-        static const int saved = SettingInt("fps_limit", 0);
+        static const int saved = SettingInt("fps_limit", native::kDefaultFpsLimit);
         const int limit = live >= 0 ? live : saved;
         static auto next = std::chrono::steady_clock::now();
         if (limit > 0) {
@@ -1238,7 +1264,10 @@ M(IDirect3DDevice9, Present) {
                 MainWait w(kWaitLimit);
                 std::this_thread::sleep_until(next);
             }
-            next = std::max(now, next) + std::chrono::microseconds(1000000 / limit);
+            // The grid may lag one frame: a late frame is made up by the next one instead of moving the grid, so a game
+            // running at about the limit does not lose frames to the sleep.
+            const auto period = std::chrono::microseconds(1000000 / limit);
+            next = std::max(next, now - period) + period;
         }
     }
     // FPS over the last second, for the on-screen counter (TouchControls.nativeFps).
@@ -1251,6 +1280,7 @@ M(IDirect3DDevice9, Present) {
             g_fps.store(float(double(frame - window_frame) / secs), std::memory_order_relaxed);
             window = now;
             window_frame = frame;
+            ::FollowCpuLimits();
         }
     }
     // A perf line every 10 s: frames per second and the frame count it was measured at.
@@ -1388,6 +1418,23 @@ M(IDirect3DSurface9, GetDesc) {
         if (const TexAdapt* ad = AdaptOf(l->texture)) AdaptDesc(*ad, l->level, d);
     Return(c, uint32_t(hr), 2);
 }
+// The game also copies DXT blocks from texture to texture through surfaces of its own (FUN_0053f000, outside a D3DX
+// load): those of a decoded texture are locked in the guest's format too. -> the texture (no reference kept) and level.
+static void* GamesDecodedSurface(Ctx* c, IDirect3DSurface9* s, TexAdapt* a, UINT* level) {
+    IDirect3DTexture9* t = nullptr;
+    if (R32(c->esp) >= 0x10000000u || !g_decode_dxt ||
+        FAILED(s->GetContainer(__uuidof(IDirect3DTexture9), reinterpret_cast<void**>(&t))) || !t)
+        return nullptr;
+    t->Release();
+    const TexAdapt* found = AdaptOf(t);
+    if (!found || !found->decode || found->skip) return nullptr;
+    *a = *found;
+    D3DSURFACE_DESC d;
+    s->GetDesc(&d);
+    for (*level = 0; (std::max(a->width, a->height) >> *level) > std::max(d.Width, d.Height);) ++*level;
+    return t;
+}
+
 M(IDirect3DSurface9, LockRect) {
     auto* s = Host<IDirect3DSurface9>(Arg(c, 0));
     const RECT* rect = Ptr<RECT>(Arg(c, 2));
@@ -1399,6 +1446,19 @@ M(IDirect3DSurface9, LockRect) {
             Return(c, uint32_t(hr), 4);
             return;
         }
+    }
+    TexAdapt own;
+    UINT level;
+    if (void* t = GamesDecodedSurface(c, s, &own, &level)) {
+        const DWORD flags = Arg(c, 3);
+        HRESULT hr = AdaptedLockRect(t, level, own, level, rect, flags, Arg(c, 1),
+                                     [&](UINT, D3DLOCKED_RECT* lr) { return s->LockRect(lr, rect, flags); });
+        if (SUCCEEDED(hr) && (flags & D3DLOCK_READONLY)) {
+            std::lock_guard<std::recursive_mutex> lock(g_mutex);
+            g_adapted_locks[{t, level}].discard = true;
+        }
+        Return(c, uint32_t(hr), 4);
+        return;
     }
     D3DLOCKED_RECT lr;
     HRESULT hr;
@@ -1415,6 +1475,12 @@ M(IDirect3DSurface9, UnlockRect) {
     bool host_locked = true;
     if (const SurfaceLevel* l = AdaptedSurface(s); l && AdaptedUnlock(l->texture, l->level, &host_locked)) {
         Return(c, host_locked ? uint32_t(s->UnlockRect()) : 0u, 1);
+        return;
+    }
+    TexAdapt own;
+    UINT level;
+    if (void* t = GamesDecodedSurface(c, s, &own, &level); t && AdaptedUnlock(t, level, &host_locked)) {
+        Return(c, uint32_t(s->UnlockRect()), 1);
         return;
     }
     ShadowUnlock(s, 0);

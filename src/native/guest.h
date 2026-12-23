@@ -173,6 +173,8 @@ int SettingInt(const char* key, int def);
 // What the main (rendering) thread waits for, for the perf log lines (profiler.cpp). Wall time of the leaf call that
 // can block; other threads are not timed.
 enum WaitCause { kWaitQueue, kWaitPresent, kWaitLimit, kWaitLock, kWaitQuery, kWaitSleep, kWaitObject, kWaitCs, kWaitCauses };
+// Which thread this is: one register read. (thread_local on the phone is emulated: a call and pthread_getspecific.)
+inline uintptr_t ThreadSelf() { return reinterpret_cast<uintptr_t>(__builtin_thread_pointer()); }
 extern thread_local bool tl_main_thread;
 extern uint64_t g_wait_ns[kWaitCauses], g_wait_count[kWaitCauses];  // written by the main thread only
 struct MainWait {
@@ -187,10 +189,18 @@ struct MainWait {
         ++g_wait_count[cause];
     }
 };
+void CtxSlotForThisThread();   // RecompDispatch reaches this thread's context without thread_local
 void PerfMainThread();         // the calling thread renders: its waits are counted, setting profile = 1 samples it
 void PerfFrameTick();          // every Present of that thread
 void PerfSlowFrame(uint64_t frame, bool slow);
 void PerfReport(double frames);  // with the other perf lines
+
+// fps_limit when witcherre.ini has none: on a phone, frames above 60 only heat it.
+#ifdef __ANDROID__
+constexpr int kDefaultFpsLimit = 60;
+#else
+constexpr int kDefaultFpsLimit = 0;
+#endif
 
 // Android performance hints (perf_hint.cpp): frame budget and per-frame work for the system's CPU clocking.
 void PerfHintStart(int fps_target);

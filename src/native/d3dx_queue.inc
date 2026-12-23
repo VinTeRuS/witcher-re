@@ -59,9 +59,9 @@ void FxStart() {
 
 // True: the call has been taken care of; false: the caller runs d3dx's function here and now.
 bool FxCall(Ctx* c, FxId id, ImportFn real) {
-    if (!g_fx_mode || tl_q_worker || R32(c->esp) >= 0x10000000u) return false;  // d3dx calling itself
+    const uintptr_t self = ThreadSelf();
+    if (!g_fx_mode || self == g_q_worker.load(std::memory_order_relaxed) || R32(c->esp) >= 0x10000000u) return false;  // d3dx calling itself
     if (id < kFxQueued) g_fx_real[id] = real;
-    static thread_local const pid_t self = gettid();
     if (g_q_producer.load(std::memory_order_relaxed) != self || id >= kFxQueued) {
         g_fx_stale.store(true);  // any method not recorded here: forget, the next Begin of each effect waits
         QDrain();

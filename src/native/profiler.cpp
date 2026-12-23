@@ -254,6 +254,7 @@ void PerfMainThread() {
     if (once) return;
     once = true;
     tl_main_thread = true;
+    CtxSlotForThisThread();
     if (SettingInt("profile", 0) && !SettingInt("cpu_profile", 0)) StartSampler();  // both use SIGPROF
 }
 
@@ -279,14 +280,19 @@ void PerfSlowFrame(uint64_t frame, bool slow) {
     const uint32_t head = g_nsamples.load(std::memory_order_acquire), n = std::min(head - first, kSamples);
     first = head;
     if (!slow || !n) return;
+    std::vector<uintptr_t> pcs;
+    for (uint32_t k = head - n; k != head; ++k) pcs.push_back(g_pc[k % kSamples]);
+    // Named on another thread: a dladdr per sample made the frame after every slow one slow as well.
+    std::thread([frame, n, pcs = std::move(pcs)] {
     std::unordered_map<std::string, uint32_t> hist;
-    for (uint32_t k = head - n; k != head; ++k) ++hist[SampleName(g_pc[k % kSamples], nullptr)];
+    for (uintptr_t pc : pcs) ++hist[SampleName(pc, nullptr)];
     std::vector<std::pair<uint32_t, std::string>> top;
     for (auto& [name, count] : hist) top.push_back({count, name});
     std::sort(top.rbegin(), top.rend());
     std::string line;
     for (size_t k = 0; k < top.size() && k < 12; ++k) line += " " + std::to_string(100 * top[k].first / n) + "% " + top[k].second;
     Log("slow frame %llu:%s", (unsigned long long)frame, line.c_str());
+    }).detach();
 }
 
 void PerfFrameTick() {
