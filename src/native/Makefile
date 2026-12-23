@@ -101,7 +101,7 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 $(OUT)/$(BINARY): $(OBJS)
 	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0
 
-$(OUT)/%.o: %.cpp guest.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
+$(OUT)/%.o: %.cpp guest.h cores.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 

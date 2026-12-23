@@ -135,6 +135,15 @@ void LogSystemDevice() {
         const bool adreno = access("/dev/kgsl-3d0", F_OK) == 0;
         const bool custom = getenv("WITCHERRE_CUSTOM_DRIVER") != nullptr;
         char msg[512];
+        // Adreno 5xx: Turnip does not support it and Qualcomm's driver stops at 1.1, but DXVK 2.x is already loaded:
+        // the marker makes DeviceLibs.java load DXVK 1.x from the next start on.
+        if (!DxvkLegacy() && !custom && device.find("Adreno (TM) 5") != std::string::npos &&
+            access("dxvk19_failed", F_OK) != 0) {
+            if (FILE* f = fopen("dxvk2_failed", "w")) {
+                fclose(f);
+                StartupFailure("Start the game once more: this GPU needs the older renderer, which is used from now on.");
+            }
+        }
         snprintf(msg, sizeof(msg),
                  "The GPU driver of this phone (%s) supports Vulkan %u.%u, and the game needs Vulkan %s. %s",
                  device.c_str(), VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), DxvkLegacy() ? "1.1" : "1.3",

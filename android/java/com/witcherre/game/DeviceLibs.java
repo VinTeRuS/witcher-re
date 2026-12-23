@@ -49,7 +49,8 @@ final class DeviceLibs {
                 && !new java.io.File(ext, "dxvk19_failed").exists();
         if (!f110 && !f19 && !failed2 && !(oldArm && Os.getenv("WITCHERRE_CUSTOM_DRIVER") == null)) {
             // Adreno: Turnip brings Vulkan 1.3, unless it failed on this GPU (Adreno 5xx: Qualcomm's own 1.1 driver only)
-            boolean turnipFailed = ext != null && new java.io.File(ext, "turnip_failed").exists();
+            // (a marker from an older APK does not count: the native side tries Turnip again then)
+            boolean turnipFailed = ext != null && newerThanApk(context, new java.io.File(ext, "turnip_failed"));
             if ((new java.io.File("/dev/kgsl-3d0").exists() && !turnipFailed) || Os.getenv("WITCHERRE_CUSTOM_DRIVER") != null) return "dxvk_d3d9";
             android.content.pm.PackageManager pm = context.getPackageManager();
             // 0x403000 = Vulkan 1.3; a phone without the feature at all has no Vulkan the game could use anyway

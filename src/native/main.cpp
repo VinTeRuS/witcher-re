@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 
+#include "cores.h"
 #include "guest.h"
 #include "win.h"
 
@@ -207,42 +208,25 @@ static long ResidentMiB() {
 }  // namespace native
 
 
-// big.LITTLE: keep the engine's main thread on the fast cores (cpu_capacity >= half of the largest). The scheduler
-// usually gets there by itself, but a frame-bound thread that waits on the GPU looks idle to it now and then and
-// lands on a small core for a while. Setting big_cores (Android default 1).
+// big.LITTLE: keep the engine's main thread on the fast cores (cores.h). The scheduler usually gets there by itself,
+// but a frame-bound thread that waits on the GPU looks idle to it now and then and lands on a small core for a while.
+// Setting big_cores (Android default 1).
 #ifdef __ANDROID__
-// The cores with at least `percent` of the largest cpu_capacity; false when not big.LITTLE or unknown.
-static bool BigCoreSet(cpu_set_t* set, int* big_out, int* n_out, int percent) {
-    int caps[64] = {}, max_cap = 0, n = 0;
-    for (; n < 64; ++n) {
-        char path[96];
-        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", n);
-        FILE* f = fopen(path, "r");
-        if (!f) break;
-        if (fscanf(f, "%d", &caps[n]) != 1) caps[n] = 0;
-        fclose(f);
-        if (caps[n] > max_cap) max_cap = caps[n];
-    }
-    if (n == 0 || max_cap == 0) return false;
-    CPU_ZERO(set);
-    int big = 0;
+// The main thread takes the cores with at least half the largest capacity. The threads next to it may use every core
+// but the little ones: a Tensor G1 has 160/498/1024, and at 50 % six busy threads shared its two largest cores.
+constexpr int kMainCores = 50, kHelperCores = 0;
+static bool PinTid(int tid, const char* what, int percent) {
+    int n = 0, big = 0;
+    const uint64_t mask = native::DeviceCoreMask(percent, &n);
+    if (!mask) return false;
+    cpu_set_t set;
+    CPU_ZERO(&set);
     for (int i = 0; i < n; ++i) {
-        if (caps[i] * 100 >= max_cap * percent) {
-            CPU_SET(i, set);
+        if (mask >> i & 1) {
+            CPU_SET(i, &set);
             ++big;
         }
     }
-    *big_out = big;
-    *n_out = n;
-    return big != 0 && big != n;
-}
-// The main thread takes the largest cores (50 %). The threads next to it may also use the middle ones: a Tensor G1 has
-// 160/498/1024, and at 50 % six busy threads shared its two largest cores.
-constexpr int kMainCores = 50, kHelperCores = 40;
-static bool PinTid(int tid, const char* what, int percent) {
-    cpu_set_t set;
-    int big = 0, n = 0;
-    if (!BigCoreSet(&set, &big, &n, percent)) return false;
     int r = sched_setaffinity(tid, sizeof(set), &set);
     native::Log("thread %d%s%s pinned to %d of %d cores%s", tid, what ? " " : "", what ? what : "", big, n, r == 0 ? "" : " (failed)");
     return r == 0;

@@ -31,7 +31,8 @@ import java.util.Map;
  * Touch controls over SDL's surface. While the game shows a cursor (menus, inventory, dialogue) the overlay lets every
  * touch through: SDL turns it into the mouse; only ABC, the right-click button, Esc and the gear are ours there. While
  * the mouse turns the camera (the over-the-shoulder view, the port's default) there is a floating stick on the left
- * (W/A/S/D), dragging anywhere else looks around, and buttons do the rest.
+ * (W/A/S/D), dragging anywhere else (also from a held button) looks around, a short tap there is a left click (attack,
+ * talk, pick up), and buttons do the rest.
  */
 public class TouchControls extends View {
     static native boolean nativeMouseLook();         // the mouse turns the camera; false: the game shows a cursor
@@ -47,7 +48,8 @@ public class TouchControls extends View {
     // KEY MAP: the game's default bindings (HKCU\\Software\\CD Projekt RED\\Witcher\\Bindings).
     static final int K_FWD = KeyEvent.KEYCODE_W, K_BACK = KeyEvent.KEYCODE_S, K_LEFT = KeyEvent.KEYCODE_A,
             K_RIGHT = KeyEvent.KEYCODE_D, K_PAUSE = KeyEvent.KEYCODE_ESCAPE,
-            K_DODGE = -1;  // not a key: a double tap of the direction Geralt moves in
+            K_DODGE = -1,  // not a key: a double tap of the direction Geralt moves in
+            K_WHEEL = -2;  // not a key: the wheel of signs and quick slots
     static final int MOUSE_L = 1, MOUSE_R = 2;
 
     private static final float LOOK_GAIN = 0.7f;   // finger pixels -> mouse movement
@@ -94,37 +96,38 @@ public class TouchControls extends View {
         }
     }
 
-    // Right thumb: ATTACK in the corner, sign, dodge, the three styles and the two swords on arcs around it. Top centre
-    // (the HUD has both top corners): the game menu, the gear, the character's panels, MORE. MORE opens a second row:
-    // the signs, the three quick slots, quick save and "show items".
+    // Right thumb: ATTACK in the corner; sign, the wheel and dodge on an arc around it; the three styles and the two
+    // swords on a second arc. Top (between the HUD's corners): the game menu, the gear, pause, items, map, MORE. MORE
+    // opens a second row.
     private final Button[] buttons = {
-        new Button("Attack|Удар|Удар", "sword", 0, MOUSE_L, true, 70, true, 70, 36, MAIN),
-        new Button("Sign|Знак|Знак", "sign", 0, MOUSE_R, true, 168, true, 58, 26, MAIN),
-        new Button("Dodge|Уворот|Ухил", "dodge", K_DODGE, 0, true, 60, true, 168, 23, MAIN),
-        new Button("Fast|Быстрый|Швидкий", "fast", KeyEvent.KEYCODE_X, 0, true, 142, true, 144, 21, MAIN),
-        new Button("Strong|Силовой|Силовий", "strong", KeyEvent.KEYCODE_Z, 0, true, 206, true, 124, 21, MAIN),
-        new Button("Group|Групповой|Груповий", "group", KeyEvent.KEYCODE_C, 0, true, 250, true, 72, 21, MAIN),
-        new Button("Steel|Сталь|Сталь", "steel", KeyEvent.KEYCODE_Q, 0, true, 44, true, 236, 19, MAIN),
-        new Button("Silver|Серебро|Срібло", "silver", KeyEvent.KEYCODE_E, 0, true, 104, true, 218, 19, MAIN),
-        new Button("Pause|Пауза|Пауза", "pause", KeyEvent.KEYCODE_SPACE, 0, true, 172, true, 200, 18, MAIN),
-        new Button("Menu|Меню|Меню", "menu", K_PAUSE, 0, false, 200, false, 26, 16, MAIN),
-        new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 290, false, 26, 16, MAIN),
-        new Button("Map|Карта|Карта", "map", KeyEvent.KEYCODE_M, 0, false, 335, false, 26, 16, MAIN),
-        new Button("Diary|Дневник|Щоденник", "book", KeyEvent.KEYCODE_J, 0, false, 380, false, 26, 16, MAIN),
-        new Button("Hero|Герой|Герой", "hero", KeyEvent.KEYCODE_H, 0, false, 425, false, 26, 16, MAIN),
-        new Button("Alchemy|Алхимия|Алхімія", "flask", KeyEvent.KEYCODE_L, 0, false, 470, false, 26, 16, MAIN),
-        new Button("More|Ещё|Ще", "more", 0, 0, false, 515, false, 26, 16, MAIN),
-        new Button("Aard|Аард|Аард", "txt", KeyEvent.KEYCODE_1, 0, false, 200, false, 86, 19, MORE),
-        new Button("Quen|Квен|Квен", "txt", KeyEvent.KEYCODE_2, 0, false, 245, false, 86, 19, MORE),
-        new Button("Yrden|Ирден|Ірден", "txt", KeyEvent.KEYCODE_3, 0, false, 290, false, 86, 19, MORE),
-        new Button("Igni|Игни|Ігні", "txt", KeyEvent.KEYCODE_4, 0, false, 335, false, 86, 19, MORE),
-        new Button("Axii|Аксий|Аксій", "txt", KeyEvent.KEYCODE_5, 0, false, 380, false, 86, 19, MORE),
-        new Button("Slot 1|Слот 1|Слот 1", "txt", KeyEvent.KEYCODE_6, 0, false, 436, false, 86, 19, MORE),
-        new Button("Slot 2|Слот 2|Слот 2", "txt", KeyEvent.KEYCODE_7, 0, false, 481, false, 86, 19, MORE),
-        new Button("Slot 3|Слот 3|Слот 3", "txt", KeyEvent.KEYCODE_8, 0, false, 526, false, 86, 19, MORE),
-        new Button("Save|Сохран.|Зберегти", "txt", KeyEvent.KEYCODE_F5, 0, false, 582, false, 86, 19, MORE),
-        new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 627, false, 86, 19, MORE),
+        new Button("Attack|Удар|Удар", "sword", 0, MOUSE_L, true, 78, true, 78, 40, MAIN),
+        new Button("Sign|Знак|Знак", "sign", 0, MOUSE_R, true, 178, true, 62, 29, MAIN),
+        new Button("Wheel|Знаки|Знаки", "wheel", K_WHEEL, 0, true, 149, true, 149, 27, MAIN),
+        new Button("Dodge|Уворот|Ухил", "dodge", K_DODGE, 0, true, 66, true, 180, 27, MAIN),
+        new Button("Group|Групповой|Груповий", "group", KeyEvent.KEYCODE_C, 0, true, 254, true, 72, 23, MAIN),
+        new Button("Strong|Силовой|Силовий", "strong", KeyEvent.KEYCODE_Z, 0, true, 238, true, 145, 23, MAIN),
+        new Button("Fast|Быстрый|Швидкий", "fast", KeyEvent.KEYCODE_X, 0, true, 199, true, 209, 23, MAIN),
+        new Button("Silver|Серебро|Срібло", "silver", KeyEvent.KEYCODE_E, 0, true, 131, true, 246, 23, MAIN),
+        new Button("Steel|Сталь|Сталь", "steel", KeyEvent.KEYCODE_Q, 0, true, 54, true, 252, 23, MAIN),
+        new Button("Menu|Меню|Меню", "menu", K_PAUSE, 0, false, 205, false, 28, 20, MAIN),
+        new Button("Pause|Пауза|Пауза", "pause", KeyEvent.KEYCODE_SPACE, 0, false, 305, false, 28, 20, MAIN),
+        new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 355, false, 28, 20, MAIN),
+        new Button("Map|Карта|Карта", "map", KeyEvent.KEYCODE_M, 0, false, 405, false, 28, 20, MAIN),
+        new Button("More|Ещё|Ще", "more", 0, 0, false, 455, false, 28, 20, MAIN),
+        new Button("Diary|Дневник|Щоденник", "book", KeyEvent.KEYCODE_J, 0, false, 255, false, 88, 20, MORE),
+        new Button("Hero|Герой|Герой", "hero", KeyEvent.KEYCODE_H, 0, false, 305, false, 88, 20, MORE),
+        new Button("Alchemy|Алхимия|Алхімія", "flask", KeyEvent.KEYCODE_L, 0, false, 355, false, 88, 20, MORE),
+        new Button("Save|Сохран.|Зберегти", "txt", KeyEvent.KEYCODE_F5, 0, false, 405, false, 88, 20, MORE),
+        new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 455, false, 88, 20, MORE),
     };
+
+    // The wheel, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
+    private static final String[] WHEEL = {"Aard|Аард|Аард", "Quen|Квен|Квен", "Yrden|Ирден|Ірден", "Igni|Игни|Ігні",
+            "Axii|Аксий|Аксій", "Slot 1|Слот 1|Слот 1", "Slot 2|Слот 2|Слот 2", "Slot 3|Слот 3|Слот 3"};  // keys 1 - 8
+    private static final float WHEEL_R = 86, WHEEL_ITEM = 25;  // dp
+    private boolean wheelOpen, wheelMoved;
+    private int wheelPointer = -1, wheelPick = -1;
+    private float wheelX, wheelY, wheelDownX, wheelDownY;
 
     // ---- settings. Labels and names are "English|Русский|Українська". Engine settings go to witcherre.ini (read at
     // start: a restart applies them, except the FPS limit); the others are the overlay's own. ----
@@ -242,10 +245,10 @@ public class TouchControls extends View {
 
     // ---- layout storage ----
     private void loadLayout() {
-        if (prefs.getInt("layout_ver", 0) < 2) {  // these defaults replace layouts saved before
+        if (prefs.getInt("layout_ver", 0) < 3) {  // these defaults replace layouts saved before
             SharedPreferences.Editor ed = prefs.edit();
             for (String k : prefs.getAll().keySet()) if (k.startsWith("pos") || k.startsWith("size") || k.startsWith("stick_")) ed.remove(k);
-            ed.putInt("layout_ver", 2).apply();
+            ed.putInt("layout_ver", 3).apply();
         }
         for (Button b : buttons) {
             b.customX = prefs.getFloat("pos" + b.name + "x", -1);
@@ -310,6 +313,10 @@ public class TouchControls extends View {
     // look / tap
     private int lookPointer = -1;
     private float lookX, lookY, lookRestX, lookRestY;
+    private boolean lookMoved;  // past the slop: a drag, no longer a tap
+    private long lookDownAt;
+    private static final float SLOP = 10;  // dp
+    private static final long TAP_MS = 220;
     private final Map<Integer, Button> pointerButton = new HashMap<>();
 
     public TouchControls(Context context) {
@@ -383,7 +390,7 @@ public class TouchControls extends View {
 
     /** The gear is one of the left edge buttons in menus and sits next to MENU in the game. */
     private void placeGear() {
-        float r = 16 * density, cx = ui && !editing ? kbX : 245 * density * scale, cy = ui && !editing ? kbY + 44 * density : 26 * density * scale;
+        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX : 255 * density * scale, cy = ui && !editing ? kbY + 44 * density : 28 * density * scale;
         gearRect.set(cx - r, cy - r, cx + r, cy + r);
     }
 
@@ -399,6 +406,12 @@ public class TouchControls extends View {
         postDelayed(() -> key(code, false), 60);
     }
 
+    /** A tap in the game, which reads keys once a frame. */
+    private void tapKey(int code) {
+        key(code, true);
+        postDelayed(() -> key(code, false), MIN_HOLD_MS);
+    }
+
     private boolean visible(Button b) {
         return (b.ctx & MAIN) != 0 || moreOpen;
     }
@@ -410,6 +423,16 @@ public class TouchControls extends View {
         buzz();
         if (b.key == 0 && b.mouse == 0) {  // MORE: opens the extra row
             moreOpen = !moreOpen;
+            return;
+        }
+        if (b.key == K_WHEEL) {
+            wheelOpen = true;
+            wheelMoved = false;
+            wheelPointer = pointer;
+            wheelPick = -1;
+            float room = (WHEEL_R + WHEEL_ITEM) * density * scale;
+            wheelX = Math.max(room, Math.min(getWidth() - room, b.cx));
+            wheelY = Math.max(room, Math.min(getHeight() - room, b.cy));
             return;
         }
         if (b.mouse != 0) nativeMouse(b.mouse, true);
@@ -432,7 +455,7 @@ public class TouchControls extends View {
     private void release(Button b) {
         pointerButton.remove(b.pointer);
         b.pointer = -1;
-        if (b.key == 0 && b.mouse == 0) return;
+        if (b.key == 0 && b.mouse == 0 || b.key == K_WHEEL) return;
         // The game reads keys once a frame: a tap shorter than that is never seen. Hold at least MIN_HOLD_MS.
         long left = b.downAt + MIN_HOLD_MS - SystemClock.uptimeMillis();
         if (left > 0) {
@@ -447,16 +470,44 @@ public class TouchControls extends View {
         else if (b.key != K_DODGE) key(b.key, false);
     }
 
+    /** The wheel's entry in the direction of the point; -1 near the centre. */
+    private int wheelAt(float x, float y) {
+        float dx = x - wheelX, dy = y - wheelY;
+        if (Math.hypot(dx, dy) < WHEEL_R * 0.4f * density * scale) return -1;
+        return (int) Math.round(Math.toDegrees(Math.atan2(dx, -dy)) / 45 + 8) % 8;
+    }
+
+    private void closeWheel(int pick) {
+        wheelOpen = false;
+        wheelPointer = wheelPick = -1;
+        if (pick < 0) return;
+        buzz();
+        tapKey(KeyEvent.KEYCODE_1 + pick);
+    }
+
+    private void startLook(int pointer, float x, float y) {
+        lookPointer = pointer;
+        lookX = x;
+        lookY = y;
+        lookRestX = lookRestY = 0;
+        lookMoved = false;
+        lookDownAt = SystemClock.uptimeMillis();
+    }
+
     private void updateStick(float x, float y) {
         float dx = x - stickX, dy = y - stickY;
         float len = (float) Math.sqrt(dx * dx + dy * dy);
-        if (len > stickR) {
+        if (len > stickR) {  // the base follows the thumb, so turning back answers at once
+            stickX += dx * (1 - stickR / len);
+            stickY += dy * (1 - stickR / len);
             dx *= stickR / len;
             dy *= stickR / len;
+            len = stickR;
         }
         knobX = stickX + dx;
         knobY = stickY + dy;
-        float dead = stickR * 0.3f;
+        // Eight directions, the straight ones a little wider (50 degrees) than the diagonals.
+        float dead = len < stickR * 0.25f ? Float.MAX_VALUE : len * 0.42f;
         boolean[] want = {dy < -dead, dx < -dead, dy > dead, dx > dead};
         for (int i = 0; i < 4; i++) {
             if (want[i] != dirDown[i]) {
@@ -478,6 +529,8 @@ public class TouchControls extends View {
         pointerButton.clear();
         if (stickPointer >= 0) releaseStick();
         lookPointer = -1;
+        wheelOpen = false;
+        wheelPointer = wheelPick = -1;
     }
 
     /** The menu's own buttons down the left edge (the game's panels fill the rest): 0 ABC, 1 the gear, 2 right click,
@@ -646,6 +699,12 @@ public class TouchControls extends View {
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
+                if (wheelOpen && wheelPointer < 0) {  // opened by a tap: this touch picks, or closes it
+                    float d = (float) Math.hypot(x - wheelX, y - wheelY);
+                    closeWheel(d <= (WHEEL_R + WHEEL_ITEM * 1.4f) * density * scale ? wheelAt(x, y) : -1);
+                    invalidate();
+                    return true;
+                }
                 Button hit = null;
                 for (Button b : buttons) {
                     if (visible(b) && b.pointer < 0 && b.hit(x, y)) {
@@ -655,6 +714,12 @@ public class TouchControls extends View {
                 }
                 if (hit != null) {
                     press(hit, id);
+                    if (hit.key == K_WHEEL) {
+                        wheelDownX = x;
+                        wheelDownY = y;
+                    }
+                    // The thumb that attacks or casts also turns the camera.
+                    if (hit.right && hit.key != K_WHEEL && lookPointer < 0) startLook(id, x, y);
                 } else if (x < getWidth() * MOVE_AREA && y > getHeight() * 0.25f) {
                     if (stickPointer < 0) {
                         stickPointer = id;
@@ -663,9 +728,7 @@ public class TouchControls extends View {
                         updateStick(x, y);
                     }
                 } else if (lookPointer < 0) {
-                    lookPointer = id;
-                    lookX = x;
-                    lookY = y;
+                    startLook(id, x, y);
                 }
                 invalidate();
                 return true;
@@ -676,7 +739,16 @@ public class TouchControls extends View {
                     float px = e.getX(i), py = e.getY(i);
                     if (pid == stickPointer) {
                         updateStick(px, py);
+                    } else if (pid == wheelPointer) {
+                        if (Math.hypot(px - wheelDownX, py - wheelDownY) > SLOP * density) wheelMoved = true;
+                        wheelPick = wheelMoved ? wheelAt(px, py) : -1;
                     } else if (pid == lookPointer) {
+                        if (!lookMoved) {
+                            if (Math.hypot(px - lookX, py - lookY) < SLOP * density) continue;
+                            lookMoved = true;
+                            lookX = px;  // no jump by the slop
+                            lookY = py;
+                        }
                         float fx = (px - lookX) * camGain + lookRestX, fy = (py - lookY) * camGain * (invertY ? -1 : 1) + lookRestY;
                         int ix = Math.round(fx), iy = Math.round(fy);
                         lookRestX = fx - ix;
@@ -695,10 +767,19 @@ public class TouchControls extends View {
                     releaseAll();
                 } else if (pointerButton.containsKey(id)) {
                     release(pointerButton.get(id));
+                    if (id == lookPointer) lookPointer = -1;
+                    if (id == wheelPointer) {
+                        if (wheelMoved) closeWheel(wheelPick);
+                        else wheelPointer = -1;  // a tap: stays open for the next one
+                    }
                 } else if (id == stickPointer) {
                     releaseStick();
                 } else if (id == lookPointer) {
                     lookPointer = -1;
+                    if (!lookMoved && SystemClock.uptimeMillis() - lookDownAt < TAP_MS) {
+                        nativeMouse(MOUSE_L, true);  // the native side holds it long enough for the game to see
+                        nativeMouse(MOUSE_L, false);
+                    }
                 }
                 invalidate();
                 return true;
@@ -922,6 +1003,11 @@ public class TouchControls extends View {
                 c.drawPath(ip, p);
                 c.drawCircle(x, y + s * 0.2f, s * 0.24f, fill);
                 break;
+            case "wheel":  // eight dots in a ring
+                p.setStyle(Paint.Style.FILL);
+                for (int i = 0; i < 8; i++) c.drawCircle(x + s * (float) Math.sin(i * Math.PI / 4), y - s * (float) Math.cos(i * Math.PI / 4), s * 0.2f, p);
+                p.setStyle(Paint.Style.STROKE);
+                break;
             case "dodge":  // two chevrons
                 for (int i = 0; i < 2; i++) {
                     float o = (i - 0.5f) * s * 0.7f;
@@ -970,6 +1056,18 @@ public class TouchControls extends View {
         p.setStrokeJoin(Paint.Join.MITER);
     }
 
+
+    private void drawWheel(Canvas c) {
+        float u = density * scale;
+        for (int i = 0; i < WHEEL.length; i++) {
+            double t = Math.toRadians(45 * i);
+            float x = wheelX + (float) Math.sin(t) * WHEEL_R * u, y = wheelY - (float) Math.cos(t) * WHEEL_R * u;
+            disc(c, x, y, WHEEL_ITEM * u, i == wheelPick);
+            text.setTextSize(11.5f * u);
+            text.setColor(alpha(i == wheelPick ? 0xffffffff : TXT, 1f));
+            c.drawText(loc(WHEEL[i]), x, y + text.getTextSize() * 0.35f, text);
+        }
+    }
 
     private void drawStick(Canvas c) {
         fill.setStyle(Paint.Style.FILL);
@@ -1138,7 +1236,7 @@ public class TouchControls extends View {
         c.drawColor(0x66000000);
         drawStick(c);
         for (Button b : buttons) drawButton(c, b);
-        float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 16 * density;
+        float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 128 * density;  // below the two rows of buttons
         text.setTextSize(13 * density);
         text.setColor(TXT);
         c.drawText(Lang.tr("Drag the buttons and the stick, tap one to resize it",
@@ -1189,7 +1287,8 @@ public class TouchControls extends View {
             }
         } else {
             drawStick(c);
-            for (Button b : buttons) if (visible(b)) drawButton(c, b);
+            for (Button b : buttons) if (visible(b) && !(wheelOpen && b.right)) drawButton(c, b);
+            if (wheelOpen) drawWheel(c);
         }
         drawGear(c);
         if (showFps) drawPerf(c);

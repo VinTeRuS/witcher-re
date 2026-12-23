@@ -485,7 +485,9 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
 #ifdef __ANDROID__
         // Decoded DXT (Mali) takes about 820 MB at full size: phones with 8 GB keep every texture as it is.
         const long long mib = (long long)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE) >> 20;
-        g_skip_mips = SettingInt("texture_skip_mips", mib >= 7000 ? 0 : mib >= 5000 ? 1 : 2);
+        // Left compressed (Adreno, Xclipse) they are a quarter of that or less: one level less is dropped.
+        g_skip_mips = SettingInt("texture_skip_mips",
+                                 g_decode_dxt ? (mib >= 7000 ? 0 : mib >= 5000 ? 1 : 2) : (mib >= 5000 ? 0 : 1));
 #else
         g_skip_mips = SettingInt("texture_skip_mips", 0);
 #endif
@@ -1027,7 +1029,10 @@ extern "C" JNIEXPORT jint JNICALL Java_com_witcherre_game_TouchControls_nativeMe
     }
     return jint(resident * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_witcherre_game_TouchControls_nativeSetFpsLimit(JNIEnv*, jclass, jint) {}
+extern "C" JNIEXPORT void JNICALL Java_com_witcherre_game_TouchControls_nativeSetFpsLimit(JNIEnv*, jclass, jint fps) {
+    native::g_fps_limit = fps;
+    native::PerfHintTarget(fps);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_witcherre_game_GameSurface_nativeSurfaceGone(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lock(g_present_mutex);
     g_surface_gone = true;

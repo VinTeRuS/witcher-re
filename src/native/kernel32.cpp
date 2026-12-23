@@ -26,6 +26,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "cores.h"
 #include "win.h"
 
 namespace native {
@@ -742,33 +743,20 @@ K(SuspendThread) {
 }
 // Windows priorities -> nice values: the engine raises its audio mixer and render threads; on a phone they compete
 // with half a dozen busy workers, so the hint matters.
-// Threads the engine raises above normal (its render, streaming and audio feeder threads) are kept off the slowest
-// cores (by cpu_capacity): left to the scheduler, and with power hints lowering clocks, Snapdragon phones park them
-// on the little cores, where the audio feeder falls behind (choppy sound). Not with battery_saver.
+// Threads the engine raises above normal (its render, streaming and audio feeder threads) are kept off the little
+// cores (cores.h): left to the scheduler, and with power hints lowering clocks, Snapdragon phones park them there,
+// where the audio feeder falls behind (choppy sound). Not with battery_saver.
 static void AvoidLittleCores(int tid) {
 #ifdef __ANDROID__
     static const cpu_set_t* fast = []() -> const cpu_set_t* {
         if (SettingInt("battery_saver", 0)) return nullptr;
-        int caps[64], min_cap = -1, n = 0;
-        for (; n < 64; ++n) {
-            char path[96];
-            snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", n);
-            FILE* f = fopen(path, "r");
-            if (!f) break;
-            if (fscanf(f, "%d", &caps[n]) != 1) caps[n] = 0;
-            fclose(f);
-            if (min_cap < 0 || caps[n] < min_cap) min_cap = caps[n];
-        }
+        int n = 0;
+        const uint64_t mask = native::DeviceCoreMask(0, &n);
         static cpu_set_t set;
         CPU_ZERO(&set);
-        int count = 0;
-        for (int i = 0; i < n; ++i) {
-            if (caps[i] > min_cap) {
-                CPU_SET(i, &set);
-                ++count;
-            }
-        }
-        return count ? &set : nullptr;
+        for (int i = 0; i < n; ++i)
+            if (mask >> i & 1) CPU_SET(i, &set);
+        return mask ? &set : nullptr;
     }();
     if (fast) sched_setaffinity(pid_t(tid), sizeof(*fast), fast);
 #else
