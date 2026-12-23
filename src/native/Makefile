@@ -93,7 +93,7 @@ endif
 
 SRCS := main.cpp memory.cpp loader.cpp imports.cpp runtime.cpp thread.cpp kernel32.cpp msvcrt.cpp user32.cpp \
         advapi32.cpp misc.cpp d3d9.cpp input.cpp dinput.cpp gamepad.cpp config.cpp watchdog.cpp vulkan_driver.cpp \
-        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp strcmp.cpp
+        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp strcmp.cpp scene_gate.cpp
 EXTRA_IMAGES := d3dx9_35 msvcp80 commonlibs mss32 binkw32 mssmp3 mssogg mssdsp
 GEN := $(wildcard $(RECOMP_DIR)/*.c)
 GENX := $(foreach i,$(EXTRA_IMAGES),$(wildcard ../../build/recomp/$(i)/*.c))

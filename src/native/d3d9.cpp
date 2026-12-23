@@ -567,11 +567,12 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
 void DecodeDxt(D3DFORMAT f, const uint8_t* src, UINT pitch, UINT w, UINT h, uint8_t* dst, INT dst_pitch,
                D3DFORMAT dst_format) {
     if (dst_format == kAstc) {
-        (f == D3DFMT_DXT1 ? dxt_astc::Rows<1> : dxt_astc::Rows<5>)(src, pitch, w, h, dst, dst_pitch);
+        const auto rows = f == D3DFMT_DXT1 ? dxt_astc::Rows<1> : dxt_astc::Rows<5>;
+        ParallelRows((h + 3) / 4, 16, [&](unsigned a, unsigned b) { rows(src + a * pitch, pitch, w, (b - a) * 4, dst + int(a) * dst_pitch, dst_pitch); });
         return;
     }
     const auto rows = f == D3DFMT_DXT1 ? dxt::Rows<1> : f == D3DFMT_DXT2 || f == D3DFMT_DXT3 ? dxt::Rows<3> : dxt::Rows<5>;
-    rows(src, pitch, w, h, dst, dst_pitch, dst_format == D3DFMT_A1R5G5B5, 0, (h + 3) / 4);
+    ParallelRows((h + 3) / 4, 16, [&](unsigned a, unsigned b) { rows(src, pitch, w, h, dst, dst_pitch, dst_format == D3DFMT_A1R5G5B5, a, b); });
 }
 
 // ---- locks of adapted textures ----
@@ -1222,6 +1223,7 @@ M(IDirect3DDevice9, Present) {
         const double cpu = double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) / 1e6;
         if (work_ns > 200000000) Log("slow frame %llu: %.0f ms, %.0f ms of CPU", (unsigned long long)frame, double(work_ns) / 1e6, cpu - last_cpu);
         last_cpu = cpu;
+        PerfSlowFrame(frame, work_ns > 200000000);
     }
     // fps_limit (witcherre.ini, the settings panel's presets): frames are paced to at most that rate, which keeps a
     // phone cooler (and its clocks up longer) when the game would otherwise run unevenly above it.

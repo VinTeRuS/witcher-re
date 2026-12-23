@@ -257,6 +257,38 @@ void PerfMainThread() {
     if (SettingInt("profile", 0) && !SettingInt("cpu_profile", 0)) StartSampler();  // both use SIGPROF
 }
 
+// End of a frame on the main thread. What a slow one did: with `profile` its top functions in the log, with
+// cpu_profile = 2 its call stacks in slow_<frame>.bin (tools/prof_stacks.py).
+void PerfSlowFrame(uint64_t frame, bool slow) {
+    static uint32_t first = 0;
+#ifndef __ANDROID__
+    if (g_stacks) {
+        const uint32_t end = std::min(g_nstacks.load(), kStacks);
+        if (slow && end > first) {
+            if (FILE* f = fopen(("slow_" + std::to_string(frame) + ".bin").c_str(), "wb")) {
+                const uint64_t head[2] = {g_base, kDepth};
+                fwrite(head, sizeof head, 1, f);
+                fwrite(g_stacks[first], sizeof g_stacks[0], end - first, f);
+                fclose(f);
+            }
+        }
+        first = end;
+        return;
+    }
+#endif
+    const uint32_t head = g_nsamples.load(std::memory_order_acquire), n = std::min(head - first, kSamples);
+    first = head;
+    if (!slow || !n) return;
+    std::unordered_map<std::string, uint32_t> hist;
+    for (uint32_t k = head - n; k != head; ++k) ++hist[SampleName(g_pc[k % kSamples], nullptr)];
+    std::vector<std::pair<uint32_t, std::string>> top;
+    for (auto& [name, count] : hist) top.push_back({count, name});
+    std::sort(top.rbegin(), top.rend());
+    std::string line;
+    for (size_t k = 0; k < top.size() && k < 12; ++k) line += " " + std::to_string(100 * top[k].first / n) + "% " + top[k].second;
+    Log("slow frame %llu:%s", (unsigned long long)frame, line.c_str());
+}
+
 void PerfFrameTick() {
     if (!tl_main_thread) return;
     static auto last = std::chrono::steady_clock::now();

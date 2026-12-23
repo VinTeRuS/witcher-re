@@ -189,6 +189,7 @@ struct MainWait {
 };
 void PerfMainThread();         // the calling thread renders: its waits are counted, setting profile = 1 samples it
 void PerfFrameTick();          // every Present of that thread
+void PerfSlowFrame(uint64_t frame, bool slow);
 void PerfReport(double frames);  // with the other perf lines
 
 // Android performance hints (perf_hint.cpp): frame budget and per-frame work for the system's CPU clocking.

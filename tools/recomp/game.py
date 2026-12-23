@@ -13,6 +13,10 @@ LONGJMP_IAT = {0x00b3f6cc}
 # The exe calls _setjmp3 through its `jmp [iat]` thunk (3 sites); without this every Lua/libpng error was fatal.
 SETJMP_TARGETS = {0x00ae3ad2}
 ICACHE = True
+# Native replacements (src/native/scene_gate.cpp).
+GATE_HOOKS = {0x0059c880: "GateRelight", 0x0059d560: "GateAddParts", 0x0059d6a0: "GateRemoveParts", 0x009e0f90: "GateFindString",
+              0x007af480: "GateTreeWalk", 0x005bd680: "GateArrayRemove"}
+PRE_HOOKS = {0x005c0cf0: "HookPrefetchNode"}
 # The game's operator new puts a one-byte tag in front of blocks over 256 bytes and returns dlmalloc's block + 1, so
 # every such object is misaligned: each integer access to it costs a fence (or a fault) on arm64. The tag moves to the
 # byte before an 8-aligned block + 8; only operator new and delete (its two users) know the offset.

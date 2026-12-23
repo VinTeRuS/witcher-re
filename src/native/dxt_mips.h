@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "dxt.h"
+#include "parallel.h"
 
 namespace dxt_mips {
 
@@ -94,26 +95,32 @@ inline void Pack(const uint32_t px[16], uint8_t out[16]) {
 // Appends levels 1.. of a w x h DXT5 image (both at least 4) to `out`.
 inline void Build(const uint8_t* level0, unsigned w, unsigned h, std::vector<uint8_t>& out) {
     std::vector<uint32_t> cur(size_t(w) * h), next;
-    dxt::Rows<5>(level0, w * 4, w, h, reinterpret_cast<uint8_t*>(cur.data()), int(w * 4), false, 0, h / 4);
+    ParallelRows(h / 4, 16, [&](unsigned a, unsigned b) { dxt::Rows<5>(level0, w * 4, w, h, reinterpret_cast<uint8_t*>(cur.data()), int(w * 4), false, a, b); });
     while (w > 1 || h > 1) {
         const unsigned nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1, dx = w > 1, dy = h > 1;
+        const unsigned blocks = (nw + 3) / 4;
+        const size_t at = out.size();
+        out.resize(at + size_t(blocks) * ((nh + 3) / 4) * 16);
         next.resize(size_t(nw) * nh);
-        for (unsigned y = 0; y < nh; ++y)
-            for (unsigned x = 0; x < nw; ++x) {
+        ParallelRows(nh, 64, [&](unsigned a, unsigned b) {
+            for (unsigned y = a; y < b; ++y)
+              for (unsigned x = 0; x < nw; ++x) {
                 const uint32_t *r0 = &cur[size_t(y) * (1 + dy) * w + x * (1 + dx)], *r1 = r0 + dy * w;
                 uint32_t p = 0;
                 for (int s = 0; s < 32; s += 8) p |= ((r0[0] >> s & 255) + (r0[dx] >> s & 255) + (r1[0] >> s & 255) + (r1[dx] >> s & 255) + 2) / 4 << s;
                 next[size_t(y) * nw + x] = p;
             }
+        });
         cur.swap(next);
         w = nw, h = nh;
-        for (unsigned y = 0; y < h; y += 4)
+        ParallelRows((h + 3) / 4, 16, [&](unsigned a, unsigned b) {
+          for (unsigned y = a * 4; y < b * 4; y += 4)
             for (unsigned x = 0; x < w; x += 4) {
                 uint32_t px[16];  // a level under 4 pixels repeats itself to fill its block
                 for (unsigned i = 0; i < 16; ++i) px[i] = cur[size_t((y + i / 4) % h) * w + (x + i % 4) % w];
-                out.resize(out.size() + 16);
-                Pack(px, &out[out.size() - 16]);
+                Pack(px, &out[at + (size_t(y / 4) * blocks + x / 4) * 16]);
             }
+        });
     }
 }
 
