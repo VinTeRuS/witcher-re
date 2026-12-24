@@ -471,11 +471,34 @@ void TouchPoint(int x, int y) {
     TouchMoved();
     PostWindowMessage(kWmMouseMove, ButtonState(), CursorPacked());
 }
+// What the game's cursor says about the screen centre: 0 nothing to fight, 1 an enemy (one of its combat cursors), 2 the
+// "continued" one (flaming sword): an attack now continues the combo, so it follows the game's difficulty setting. The
+// port shows no cursor in mouse look, so the overlay draws it. Read only; updated on the game's thread.
+// CClientExoApp = **0xee47c0; its internal (+0x10) holds CGuiInGame (+0x80) and the cursor owner (+0x9c).
+// CGuiInGame+0x120..0x134 are the combat cursor ids the scripts chose, +0x124 "continued"; owner+0x1d8 is the id on
+// screen (witcher.exe 0x41abb0).
+std::atomic<int> g_aim{0};
+static int ReadAim() {
+    uint32_t a = R32(0x00ee47c0);
+    uint32_t app = a ? R32(a) : 0;
+    uint32_t in = app ? R32(app + 0x10) : 0;
+    uint32_t gui = in ? R32(in + 0x80) : 0, cur = in ? R32(in + 0x9c) : 0;
+    uint32_t on = gui && cur ? R32(cur + 0x1d8) : 0;
+    if (!on) return 0;
+    if (on == R32(gui + 0x124)) return 2;
+    for (uint32_t off = 0x120; off <= 0x134; off += 4)
+        if (on == R32(gui + off)) return 1;
+    return 0;
+}
+int TouchAim() { return g_aim; }
 bool PlayerPaused();  // d3d9.cpp
 std::atomic<int> g_text_request{-1};
 // Once per event pump. Soft keyboard: SDL's text input calls have to come from the event thread.
 void PumpTouch() {
-    if (TouchMode()) FlushButtons();  // presses that wait for the cursor
+    if (TouchMode()) {
+        FlushButtons();  // presses that wait for the cursor
+        g_aim = ReadAim();
+    }
     int r = g_text_request.exchange(-1);
     if (r == 1) SDL_StartTextInput();
     else if (r == 0) SDL_StopTextInput();
@@ -489,6 +512,7 @@ void PumpTouch() {
 TOUCH(void, nativeCameraDrag)(JNIEnv*, jclass, jint dx, jint dy) { native::TouchDrag(dx, dy); }
 TOUCH(jboolean, nativePaused)(JNIEnv*, jclass) { return native::PlayerPaused(); }
 TOUCH(jboolean, nativeMouseLook)(JNIEnv*, jclass) { return native::TouchLook(); }
+TOUCH(jint, nativeAim)(JNIEnv*, jclass) { return native::TouchAim(); }
 TOUCH(void, nativeMouse)(JNIEnv*, jclass, jint button, jboolean down) { native::TouchButton(button, down); }
 TOUCH(void, nativePoint)(JNIEnv*, jclass, jint x, jint y) { native::TouchPoint(x, y); }
 TOUCH(void, nativeTextInput)(JNIEnv*, jclass, jboolean on) { native::g_text_request = on ? 1 : 0; }

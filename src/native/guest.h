@@ -70,6 +70,7 @@ bool SetGameCursorPos(int x, int y);
 void TouchDrag(int dx, int dy);
 bool TouchMode();  // input.cpp: Android, or WITCHERRE_TOUCH=1 on the desktop
 bool TouchLook();
+int TouchAim();           // 0 nothing, 1 an enemy at the screen centre, 2 an attack now continues the combo
 void TouchButton(int button, bool down);
 void TouchPoint(int x, int y);
 void PumpTouch();

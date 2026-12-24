@@ -1,0 +1,112 @@
+DXVK (VinTeRuS/dxvk, after dxvk-tiler-passes.patch): render targets list only the stages that use them, so the barrier after a render
+pass no longer holds back the next pass's vertex work on a tiler. D3D9 only. Pixels unchanged.
+
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+index 6320e71f..7e7681cf 100644
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -429,6 +429,19 @@ namespace dxvk {
+     if (imageInfo.tiling == VK_IMAGE_TILING_OPTIMAL && imageInfo.sharing.mode == DxvkSharedHandleMode::None)
+       imageInfo.layout = OptimizeLayout(imageInfo.usage);
+ 
++    // The barrier after a render pass waits in all stages listed here. Listing vertex or compute makes a tiler
++    // finish the fragment work of a pass before it starts the vertices of the next one. Only pixel shaders read
++    // render targets; BindTexture adds the vertex stage if one is ever bound to a vertex sampler. A transfer
++    // always changes these layouts, so it has a barrier of its own, and addImageLayoutTransition makes that one
++    // wait for the stages listed here. Transfer accesses go with the transfer stage. Back buffers are "shared"
++    // only in the sense of presentation, hence the check of the sharing mode.
++    if ((m_desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL))
++     && imageInfo.layout != VK_IMAGE_LAYOUT_GENERAL && imageInfo.sharing.mode == DxvkSharedHandleMode::None) {
++      imageInfo.stages &= ~(VK_PIPELINE_STAGE_TRANSFER_BIT | m_device->GetEnabledShaderStages());
++      imageInfo.stages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++      imageInfo.access &= ~(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
++    }
++
+     // Check if we can actually create the image
+     if (!CheckImageSupport(&imageInfo, imageInfo.tiling)) {
+       throw DxvkError(str::format(
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 60ed825d..817b77d5 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3151,6 +3151,13 @@ namespace dxvk {
+       elements.emplace_back(element);
+     }
+ 
++    // The geometry shader writes the destination buffer: wait for earlier draws that still read it
++    EmitCs([] (DxvkContext* ctx) {
++      ctx->emitGraphicsBarrier(
++        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
++        VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
++    });
++
+     EmitCs([this,
+       cVertexElements = std::move(elements),
+       cVertexCount    = VertexCount,
+@@ -5279,6 +5286,11 @@ namespace dxvk {
+         cDstLayers        = convertedDstLayers,
+         cSrcSlice         = std::move(slice.slice)
+       ] (DxvkContext* ctx) {
++        // The conversion writes in a compute shader: wait for earlier draws that still read the image
++        ctx->emitGraphicsBarrier(
++          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
++          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
++
+         auto contextObjects = ctx->beginExternalRendering();
+ 
+         m_converter->ConvertFormat(contextObjects,
+@@ -7195,8 +7207,16 @@ namespace dxvk {
+ 
+     EmitCs([
+       cSlot = slot,
+-      cImageView = commonTex->GetSampleView(srgb)
++      cImageView = commonTex->GetSampleView(srgb),
++      cVertex    = shaderSampler.first == DxsoProgramType::VertexShader
+     ](DxvkContext* ctx) mutable {
++      if (cVertex && cImageView != nullptr) {
++        // Render targets are created without the vertex stage
++        DxvkImageUsageInfo usage = { };
++        usage.stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
++        ctx->ensureImageCompatibility(cImageView->image(), usage);
++      }
++
+       VkShaderStageFlags stage = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+       ctx->bindResourceImageView(stage, cSlot, std::move(cImageView));
+     });
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 76b339f6..aea86bae 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -36,6 +36,16 @@ namespace dxvk {
+     m_globalRwGraphicsBarrier.stages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+                                      |  VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+ 
++    // After reads only, the next writer has to wait and nobody else: listing the vertex side here would make a tiler
++    // finish the fragment work of a pass before the vertices of the next one. D3D9 writes from no vertex stage
++    // except ProcessVertices, which has its own barrier (D3D9 only: D3D11 has vertex stage UAVs). Compute shares a
++    // queue with vertex work on Mali; the format conversions and compute clears wait on their own.
++    m_globalRoGraphicsBarrier.stages &= ~(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
++                                        | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
++                                        | VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT
++                                        | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT
++                                        | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT);
++
+     m_globalRwGraphicsBarrier.access |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT
+                                      |  VK_ACCESS_INDEX_READ_BIT
+                                      |  VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+@@ -7103,8 +7113,14 @@ namespace dxvk {
+         srcLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+     }
+ 
++    // An access outside the standard stages of the image has to wait for those, compute also for earlier reads
++    VkPipelineStageFlags2 srcStages = dstStages;
++
++    if ((image.info().stages & dstStages) != dstStages || (dstStages & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT))
++      srcStages |= image.info().stages;
++
+     addImageLayoutTransition(image, subresources,
+-      srcLayout, dstStages, 0,
++      srcLayout, srcStages, 0,
+       dstLayout, dstStages, dstAccess);
+   }
+ 

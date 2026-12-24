@@ -59,7 +59,7 @@ index a7f7feef..d7f7c8ec 100644
      return D3D_OK;
    }
  
-@@ -6678,7 +6686,22 @@ namespace dxvk {
+@@ -6678,7 +6686,23 @@ namespace dxvk {
      }
  
      bool dsvBound = false;
@@ -73,17 +73,18 @@ index a7f7feef..d7f7c8ec 100644
 +     && m_state.renderStates[D3DRS_ADAPTIVETESS_X] != uint32_t(D3D9Format::NVDB)
 +     && (!m_state.renderStates[D3DRS_ZENABLE]
 +      || (m_state.renderStates[D3DRS_ZFUNC] == D3DCMP_ALWAYS && !m_state.renderStates[D3DRS_ZWRITEENABLE]))) {
-+      // No depth test or write either way: the attachment only keeps the render pass going
++      // No depth test or write either way: the attachment only keeps the render pass going. A smaller target
++      // (bloom) cannot share a pass with the targets the depth buffer serves, it would only load and store it.
 +      VkExtent2D extent = m_keptDepthStencil->GetSurfaceExtent();
 +      if (sampleCount == m_keptDepthStencil->GetCommonTexture()->GetImage()->info().sampleCount
-+       && extent.width >= renderArea.width && extent.height >= renderArea.height)
++       && extent.width == renderArea.width && extent.height == renderArea.height)
 +        depthStencil = m_keptDepthStencil.ptr();
 +    }
 +    if (depthStencil != nullptr) {
        // We only need to skip binding the DSV if it would shrink the render area
        // despite not being used, otherwise we might end up with unnecessary render pass spills
        bool anyDSStateEnabled = m_state.renderStates[D3DRS_ZENABLE]
-@@ -6686,13 +6709,13 @@ namespace dxvk {
+@@ -6686,13 +6710,13 @@ namespace dxvk {
          || m_state.renderStates[D3DRS_STENCILENABLE]
          || m_state.renderStates[D3DRS_ADAPTIVETESS_X] == uint32_t(D3D9Format::NVDB);
  
@@ -100,7 +101,7 @@ index a7f7feef..d7f7c8ec 100644
        if (sampleCountMatches && anyDSStateEnabled && dsvExtent.width < renderArea.width && dsvExtent.height < renderArea.height) {
          // It's smaller on both axis, so the previous RTs no longer limit the size
          limitsRenderAreaMask = 0u;
-@@ -6710,11 +6733,12 @@ namespace dxvk {
+@@ -6710,11 +6734,12 @@ namespace dxvk {
      }
  
      if (dsvBound) {

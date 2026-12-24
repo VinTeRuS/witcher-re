@@ -151,11 +151,12 @@ void Run(const std::string& line) {
         in >> std::dec >> x >> y >> how;
         DebugMouse(x, y, how == "click");
         fprintf(g_out, "ok\n");
-    } else if (cmd == "touch") {  // touch look | drag DX DY | point X Y | btn N 0/1: the touch overlay's calls (WITCHERRE_TOUCH=1)
+    } else if (cmd == "touch") {  // touch look | aim | drag DX DY | point X Y | btn N 0/1: the touch overlay's calls (WITCHERRE_TOUCH=1)
         std::string sub;
         int a = 0, b = 0;
         in >> sub >> std::dec >> a >> b;
         if (sub == "look") fprintf(g_out, "%d\n", int(TouchLook()));
+        else if (sub == "aim") fprintf(g_out, "%d\n", TouchAim());
         else if (sub == "drag") TouchDrag(a, b);
         else if (sub == "point") TouchPoint(a, b);
         else if (sub == "btn") TouchButton(a, b != 0);

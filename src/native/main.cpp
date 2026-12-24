@@ -32,6 +32,7 @@
 #include "cores.h"
 #include "guest.h"
 #include "tso_fault.h"
+#include "ui_fonts.h"
 #include "win.h"
 
 namespace native {
@@ -490,6 +491,15 @@ static int RunGame(int argc, char** argv) {
 #endif
     InitClientSize(window_w, window_h);
     StartDebugConsole();
+
+    // gui_scale: the size of the game's text, 1 = as the game ships it (ui_fonts.h).
+#ifdef __ANDROID__
+    const char* gui_scale = "1.4";
+#else
+    const char* gui_scale = "1";
+#endif
+    if (!WriteUiFonts(g_game_dir, std::strtof(Setting("gui_scale", gui_scale).c_str(), nullptr)))
+        Log("gui_scale: font tables in Data/ not written");
 
     std::string exe = std::string(g_game_dir) + "/System/witcher.exe";
     if (!LoadImage(exe.c_str(), &g_engine, kEngineBase)) StartupFailure("Cannot load witcher.exe.");

@@ -118,6 +118,8 @@ $(OUT)/%.o: %.cpp guest.h cores.h dxt.h win.h crt.h crt80_pure.h crt_text.h turn
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
+$(OUT)/main.o: ui_fonts.h
+
 $(OUT)/d3d9.o: d3d9_gen.inc d3d9_queue.inc d3dx_queue.inc d3dx_queue_wraps.inc
 
 $(OUT)/gen/%.o: $(RECOMP_DIR)/%.c $(RUNTIME)/runtime.h $(RUNTIME)/runtime_fp.h $(RUNTIME)/runtime_simd.h

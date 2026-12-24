@@ -40,6 +40,7 @@ public class TouchControls extends View {
     static native void nativeMouse(int button, boolean down);  // 1 left, 2 right, where the cursor is
     static native void nativePoint(int x, int y);    // puts the cursor at window pixels
     static native void nativeCameraDrag(int dx, int dy);  // mouse movement
+    static native int nativeAim();                   // 0 nothing, 1 enemy in the centre, 2 attack now continues the combo
     static native void nativeTextInput(boolean on);  // soft keyboard on/off (names of saves)
     static native float nativeFps();
     static native float nativeFrameMs();
@@ -106,16 +107,17 @@ public class TouchControls extends View {
         new Button("Wheel|Знаки|Знаки", "wheel", K_WHEEL, 0, true, 149, true, 149, 27, MAIN),
         new Button("Dodge|Уворот|Ухил", "dodge", K_DODGE, 0, true, 66, true, 180, 27, MAIN),
         new Button("Fight|Бой|Бій", "steel", K_FIGHT, 0, true, 238, true, 122, 27, MAIN),
-        new Button("Menu|Меню|Меню", "menu", K_PAUSE, 0, false, 205, false, 28, 20, MAIN),
-        new Button("Pause|Пауза|Пауза", "pause", KeyEvent.KEYCODE_SPACE, 0, false, 305, false, 28, 20, MAIN),
-        new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 355, false, 28, 20, MAIN),
-        new Button("Map|Карта|Карта", "map", KeyEvent.KEYCODE_M, 0, false, 405, false, 28, 20, MAIN),
-        new Button("More|Ещё|Ще", "more", 0, 0, false, 455, false, 28, 20, MAIN),
-        new Button("Diary|Дневник|Щоденник", "book", KeyEvent.KEYCODE_J, 0, false, 255, false, 88, 20, MORE),
-        new Button("Hero|Герой|Герой", "hero", KeyEvent.KEYCODE_H, 0, false, 305, false, 88, 20, MORE),
-        new Button("Alchemy|Алхимия|Алхімія", "flask", KeyEvent.KEYCODE_L, 0, false, 355, false, 88, 20, MORE),
-        new Button("Save|Сохран.|Зберегти", "txt", KeyEvent.KEYCODE_F5, 0, false, 405, false, 88, 20, MORE),
-        new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 455, false, 88, 20, MORE),
+        new Button("Menu|Меню|Меню", "menu", K_PAUSE, 0, false, 205, false, 46, 20, MAIN),
+        new Button("Pause|Пауза|Пауза", "pause", KeyEvent.KEYCODE_SPACE, 0, false, 305, false, 46, 20, MAIN),
+        new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 355, false, 46, 20, MAIN),
+        new Button("Map|Карта|Карта", "map", KeyEvent.KEYCODE_M, 0, false, 405, false, 46, 20, MAIN),
+        new Button("More|Ещё|Ще", "more", 0, 0, false, 455, false, 46, 20, MAIN),
+        new Button("Diary|Дневник|Щоденник", "book", KeyEvent.KEYCODE_J, 0, false, 255, false, 106, 20, MORE),
+        new Button("Hero|Герой|Герой", "hero", KeyEvent.KEYCODE_H, 0, false, 305, false, 106, 20, MORE),
+        new Button("Alchemy|Алхимия|Алхімія", "flask", KeyEvent.KEYCODE_L, 0, false, 355, false, 106, 20, MORE),
+        new Button("Save|Сохран.|Зберегти", "txt", KeyEvent.KEYCODE_F5, 0, false, 405, false, 106, 20, MORE),
+        new Button("Load|Загруз.|Завант.", "txt", KeyEvent.KEYCODE_F9, 0, false, 505, false, 106, 20, MORE),
+        new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 455, false, 106, 20, MORE),
     };
 
     // The wheels, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
@@ -172,8 +174,9 @@ public class TouchControls extends View {
                 new int[] {30, 50, 75, 100}, 3, false, false),
         new Setting("Buttons size|Размер кнопок|Розмір кнопок", "ui_scale", new String[] {"80%", "100%", "120%", "140%"},
                 new int[] {80, 100, 120, 140}, 1, false, false),
-        new Setting("Camera speed|Скорость камеры|Швидкість камери", "ui_cam", new String[] {"50%", "75%", "100%", "150%", "200%"},
-                new int[] {50, 75, 100, 150, 200}, 2, false, false),
+        new Setting("Camera speed|Скорость камеры|Швидкість камери", "ui_cam_pct",
+                new String[] {"50%", "60%", "75%", "85%", "100%", "115%", "130%", "150%", "175%", "200%"},
+                new int[] {50, 60, 75, 85, 100, 115, 130, 150, 175, 200}, 4, false, false),
         new Setting("Vibration|Вибрация|Вібрація", "ui_vibrate", new String[] {OFF, ON}, new int[] {0, 1}, 1, false, false),
         new Setting("Show FPS|Показывать FPS|Показувати FPS", "ui_fps", new String[] {OFF, ON}, new int[] {0, 1}, 0, false, false),
         new Setting("Language|Язык|Мова", "ui_lang", new String[] {AUTO, "Русский", "Українська", "English"},
@@ -189,6 +192,22 @@ public class TouchControls extends View {
                 new String[] {AUTO, "System|Системный|Системний", "Turnip", "Custom|Свой файл|Свій файл"},
                 new int[] {0, 1, 2, 3}, 0, true, true),
     };
+    // One line about each setting, in the order above, for the one touched last.
+    private static final String[] HINTS = {
+            "Game picture height: lower is faster and cooler, higher is sharper.|Высота картинки игры: ниже - быстрее и холоднее, выше - чётче.|Висота картинки гри: нижче - швидше й холодніше, вище - чіткіше.",
+            "Most frames per second: a lower limit saves battery and heat.|Не больше кадров в секунду: меньше - меньше расход и нагрев.|Не більше кадрів за секунду: менше - менша витрата та нагрів.",
+            "Fill the whole screen, or keep 16:9 with bars at the sides.|Картинка на весь экран или 16:9 с полосами по бокам.|Картинка на весь екран або 16:9 зі смугами з боків.",
+            "Half: smaller textures, less memory, for phones that close the game.|Половина: меньше текстуры и память, если телефон закрывает игру.|Половина: менші текстури й пам'ять, якщо телефон закриває гру.",
+            "How see-through the touch buttons are.|Насколько прозрачны сенсорные кнопки.|Наскільки прозорі сенсорні кнопки.",
+            "Size of the touch buttons.|Размер сенсорных кнопок.|Розмір сенсорних кнопок.",
+            "How far the camera turns when you drag.|Насколько поворачивается камера при движении пальца.|Наскільки повертається камера від руху пальця.",
+            "A short buzz on buttons and when a combo can go on.|Короткая вибрация кнопок и когда можно продолжить серию.|Коротка вібрація кнопок і коли можна продовжити серію.",
+            "Frames per second and memory at the bottom of the screen.|Кадры в секунду и память внизу экрана.|Кадри за секунду та пам'ять унизу екрана.",
+            "Language of the buttons and this panel, not of the game.|Язык кнопок и этой панели, не самой игры.|Мова кнопок і цієї панелі, не самої гри.",
+            "Drag down to look up.|Палец вниз - камера вверх.|Палець униз - камера вгору.",
+            "Names under the buttons.|Названия под кнопками.|Назви під кнопками.",
+            "The layer that draws the game. Change only if the picture breaks: Auto.|Слой, который рисует игру. Менять только при сбоях картинки: Авто.|Шар, що малює гру. Змінюйте лише за збоїв картинки: Авто.",
+            "Graphics driver. Change only if the game does not start or looks wrong.|Графический драйвер. Менять, только если игра не идёт или картинка битая.|Графічний драйвер. Міняйте, лише якщо гра не йде або картинка зіпсована."};
     // The panel's tabs and the settings (indices above) each shows, in order.
     private static final String[] TAB_NAMES = {"Graphics|Графика|Графіка", "Controls|Управление|Керування",
             "Interface|Интерфейс|Інтерфейс"};
@@ -197,12 +216,19 @@ public class TouchControls extends View {
         {S_CAM, S_INVERT, S_VIBRATE, S_OPACITY, S_SCALE},
         {S_LANG, S_FPS, S_LABELS},
     };
-    private int panelTab = 0;
+    private int panelTab = 0, hint = -1;
+    private boolean confirmDefaults;
+    private final RectF defaultsRect = new RectF();
+    private final RectF[] rowRects = new RectF[20];
     private final RectF[] tabRects = new RectF[TABS.length];
     private final SharedPreferences prefs;
     private float unit;  // pixels per layout dp: density times the size setting, capped to what the screen holds
     private float opacity = 1f, scale = 1f, camGain = LOOK_GAIN;
     private boolean vibrate = true, showFps, invertY, showLabels = true;
+    private boolean comboLit, helpOpen;
+    private int aim;
+    private int helpPointer = -1;
+    private final RectF helpRect = new RectF();
     private boolean panelOpen, restartNeeded, moreOpen, rightTap;  // rightTap: the next touch is a right click
     private final RectF gearRect = new RectF(), panel = new RectF(), closeRect = new RectF(), restartRect = new RectF(),
             logsRect = new RectF(), supportRect = new RectF(), layoutRect = new RectF();
@@ -304,6 +330,8 @@ public class TouchControls extends View {
     private final Path ip = new Path();
     private final RectF ir = new RectF();
     private boolean paused;  // by the player: the only way back is the same key
+    private boolean ourPause;  // by us, under the panel, the editor or the help page
+    private long pauseKeyAt = -1000;
     private final RectF resumeRect = new RectF();
     private boolean ui = true;  // the game shows a cursor: menus pass the touch through
     private static final float KB_R = 20f, SIDE_STEP = 46;  // dp, the small buttons in menus
@@ -328,11 +356,16 @@ public class TouchControls extends View {
         super(context);
         density = context.getResources().getDisplayMetrics().density;
         prefs = context.getSharedPreferences("controls", Context.MODE_PRIVATE);
+        if (prefs.contains("s_ui_cam") && prefs.getInt("s_ui_cam_pct", -1) < 0) {  // the five steps of older versions
+            int[] was = {0, 2, 4, 7, 9};  // 50, 75, 100, 150, 200 %
+            prefs.edit().putInt("s_ui_cam_pct", was[Math.max(0, Math.min(4, prefs.getInt("s_ui_cam", 2)))]).apply();
+        }
         for (Setting st : settings) st.index = Math.max(0, Math.min(st.values.length - 1, prefs.getInt("s_" + st.key, st.def)));
         if (!prefs.contains("s_fps_limit")) forgetUnchosenFpsLimit();
         for (int i = 0; i < 20; i++) {
             leftArrows[i] = new RectF();
             rightArrows[i] = new RectF();
+            rowRects[i] = new RectF();
         }
         loadLayout();
         applyUiSettings();
@@ -358,15 +391,92 @@ public class TouchControls extends View {
                     if (!now && kbOn) setKeyboard(false);  // the text screen is closed
                     ui = now;
                     rightTap = false;
-                    moreOpen = false;
+                    moreOpen = editing;  // the editor shows both rows
                     placeGear();
                     invalidate();
                 } else if (showFps) {
                     invalidate();
                 }
+                if (!ui && !editing && !panelOpen && !helpOpen && !prefs.getBoolean("help_seen", false)) {
+                    releaseAll();  // the first time in the game
+                    helpOpen = true;
+                    invalidate();
+                }
+                syncPause();
                 postDelayed(this, 100);
             }
         }, 100);
+        postDelayed(new Runnable() {  // often: the game's combo window is short
+            @Override
+            public void run() {
+                pollCombo();
+                postDelayed(this, 30);
+            }
+        }, 30);
+    }
+
+    /**
+     * The game stands still under our pages, by its own pause key, and only if it was running: a menu, a dialogue or the
+     * player's pause is left alone. The key is pressed back only while the game still reports that pause.
+     */
+    private void syncPause() {
+        boolean want = panelOpen || editing || helpOpen;
+        long now = SystemClock.uptimeMillis();
+        if (now - pauseKeyAt < 500) return;  // the last press is not reported yet
+        if (want && !ourPause && !ui && !paused) {
+            tapKey(KeyEvent.KEYCODE_SPACE);
+            ourPause = true;
+            pauseKeyAt = now;
+        } else if (!want && ourPause) {
+            if (paused) {
+                tapKey(KeyEvent.KEYCODE_SPACE);
+                pauseKeyAt = now;
+            }
+            ourPause = false;
+        }
+    }
+
+    void pollCombo() {
+        int now;
+        try {
+            now = ui ? 0 : nativeAim();
+        } catch (UnsatisfiedLinkError e) {
+            now = 0;
+        }
+        if (now == aim) return;
+        if (now == 2) buzz();
+        aim = now;
+        comboLit = now == 2;
+        invalidate();
+    }
+
+    /**
+     * A dot marks the screen centre, what Attack and a tap on the world act on (the game shows nothing there until
+     * something is under it); a ring makes the game's small flaming sword visible on a phone.
+     */
+    private void drawAim(Canvas c) {
+        float x = getWidth() / 2f, y = getHeight() / 2f;
+        if (aim == 0) {
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(0x90000000);
+            c.drawCircle(x, y, 3.5f * density, fill);
+            fill.setColor(0xe0ffffff);
+            c.drawCircle(x, y, 2 * density, fill);
+        } else if (aim == 2) {
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(3 * density);
+            edge.setColor(0xfffff0c0);
+            c.drawCircle(x, y, 18 * density, edge);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (!focus) {  // no ACTION_CANCEL is promised: nothing may stay held
+            releaseAll();
+            invalidate();
+        }
     }
 
     @Override
@@ -408,7 +518,7 @@ public class TouchControls extends View {
             gearRect.setEmpty();
             return;
         }
-        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX + SIDE_STEP * density : 255 * unit, cy = ui && !editing ? kbY : 28 * unit;
+        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX + SIDE_STEP * density : 255 * unit, cy = ui && !editing ? kbY : 46 * unit;
         gearRect.set(cx - r, cy - r, cx + r, cy + r);
     }
 
@@ -662,7 +772,8 @@ public class TouchControls extends View {
 
     /** The phone's back button: closes what the overlay has open, else the game's Esc, held long enough to be read. */
     void back() {
-        if (panelOpen) panelOpen = false;
+        if (helpOpen) closeHelp();
+        else if (panelOpen) panelOpen = false;
         else if (editing) finishEditing();
         else if (wheelOpen) closeWheel(-1);
         else tapKey(K_PAUSE);
@@ -684,6 +795,11 @@ public class TouchControls extends View {
     public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked(), index = e.getActionIndex(), id = e.getPointerId(index);
         float x = e.getX(index), y = e.getY(index);
+        if (helpOpen) {  // one tap closes it; a finger that was already down does not
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) helpPointer = id;
+            else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && id == helpPointer) closeHelp();
+            return true;
+        }
         if (panelOpen) {
             if (action == MotionEvent.ACTION_UP) panelTap(x, y);
             invalidate();
@@ -712,7 +828,7 @@ public class TouchControls extends View {
         }
         if (ui) {  // SDL sees the touch: mouse at the finger, except the keyboard button
             if (action == MotionEvent.ACTION_DOWN) {
-                if (paused && resumeRect.contains(x, y)) {
+                if (paused && !ourPause && resumeRect.contains(x, y)) {
                     tapKey(KeyEvent.KEYCODE_SPACE);
                     buzz();
                     return true;
@@ -852,12 +968,26 @@ public class TouchControls extends View {
 
     // ---- settings panel ----
     private void panelTap(float x, float y) {
+        boolean confirmed = confirmDefaults;
+        confirmDefaults = false;
         if (closeRect.contains(x, y) || !panel.contains(x, y)) {
             panelOpen = false;
             return;
         }
+        if (defaultsRect.contains(x, y)) {
+            if (confirmed) restoreDefaults();
+            else confirmDefaults = true;
+            buzz();
+            return;
+        }
         if (restartNeeded && restartRect.contains(x, y)) {
             restartApp();
+            return;
+        }
+        if (helpRect.contains(x, y)) {
+            panelOpen = false;
+            helpOpen = true;
+            buzz();
             return;
         }
         if (layoutRect.contains(x, y)) {
@@ -881,7 +1011,9 @@ public class TouchControls extends View {
         }
         for (int i = 0; i < settings.length; i++) {
             int delta = leftArrows[i].contains(x, y) ? -1 : rightArrows[i].contains(x, y) ? 1 : 0;
+            if (rowRects[i].contains(x, y)) hint = i;
             if (delta == 0) continue;
+            hint = i;
             Setting s = settings[i];
             do {
                 s.index = (s.index + delta + s.values.length) % s.values.length;
@@ -894,17 +1026,34 @@ public class TouchControls extends View {
                 }
             }
             buzz();
-            if (s.key.equals("fps_limit")) {
-                nativeSetFpsLimit(s.value());
-                if (getContext() instanceof GameActivity) ((GameActivity) getContext()).pickRefreshRate();
-            } else if (s.restart) restartNeeded = true;
-            if (s.engine) writeEngineSettings();
-            if (i == S_LANG) {
-                prefs.edit().putInt("ui_lang", s.value()).apply();
-                Lang.initLang(getContext());
-            }
-            applyUiSettings();
+            changed(i);
             return;
+        }
+    }
+
+    private void changed(int i) {
+        Setting s = settings[i];
+        if (s.key.equals("fps_limit")) {
+            nativeSetFpsLimit(s.value());
+            if (getContext() instanceof GameActivity) ((GameActivity) getContext()).pickRefreshRate();
+        } else if (s.restart) restartNeeded = true;
+        if (s.engine) writeEngineSettings();
+        if (i == S_LANG) {
+            prefs.edit().putInt("ui_lang", s.value()).apply();
+            Lang.initLang(getContext());
+        }
+        applyUiSettings();
+    }
+
+    /** Everything in the panel as on a new install; the button layout has its own Reset in the editor. */
+    private void restoreDefaults() {
+        for (int i = 0; i < settings.length; i++) {
+            Setting s = settings[i];
+            if (s.index == s.def) continue;
+            s.index = s.def;
+            prefs.edit().putInt("s_" + s.key, s.def).apply();
+            if (i == S_VKDRV) prefs.edit().putInt("gpu_driver", 0).apply();
+            changed(i);
         }
     }
 
@@ -1000,6 +1149,17 @@ public class TouchControls extends View {
     private void drawButton(Canvas c, Button b) {
         boolean down = b.pointer >= 0 || (b.key == 0 && b.mouse == 0 && moreOpen);
         float x = b.cx, y = b.cy;
+        if (comboLit && b.mouse == MOUSE_L) {  // full strength whatever the opacity setting
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(0xe0f08a20);
+            c.drawCircle(x, y, b.r * 1.2f, fill);
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(5 * density);
+            edge.setColor(0xfffff0c0);
+            c.drawCircle(x, y, b.r * 1.2f, edge);
+            drawIcon(c, b.icon, x, y, b.r * 0.6f, 0xffffffff);
+            return;
+        }
         disc(c, x, y, b.r, down);
         if ("txt".equals(b.icon)) {  // a word instead of a picture
             text.setTextSize(b.r * 0.42f);
@@ -1184,7 +1344,7 @@ public class TouchControls extends View {
         c.drawRoundRect(r, r.height() / 2, r.height() / 2, edge);
         text.setTextSize(12 * density);
         text.setColor(0xffffffff);
-        c.drawText(label, r.centerX(), r.centerY() + 4 * density, text);
+        drawFit(c, label, r.centerX(), r.centerY() + 4 * density, r.width() - 12 * density);
     }
 
     private void drawGear(Canvas c) {
@@ -1223,6 +1383,15 @@ public class TouchControls extends View {
         text.clearShadowLayer();
     }
 
+    private String version() {
+        try {
+            Context x = getContext();
+            return x.getPackageManager().getPackageInfo(x.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private void drawPanel(Canvas c) {
         c.drawColor(0x99000000);
         fill.setStyle(Paint.Style.FILL);
@@ -1238,7 +1407,11 @@ public class TouchControls extends View {
         float pad = 22 * density;
         text.setTextSize(20 * density);
         text.setColor(ACCENT);
-        c.drawText(Lang.tr("SETTINGS", "НАСТРОЙКИ", "НАЛАШТУВАННЯ"), panel.centerX(), panel.top + 36 * density, text);
+        c.drawText(Lang.tr("SETTINGS", "НАСТРОЙКИ", "НАЛАШТУВАННЯ"), panel.centerX(), panel.top + 30 * density, text);
+        text.setTextSize(10 * density);
+        text.setColor(MUTED);
+        c.drawText(version(), panel.centerX(), panel.top + 45 * density, text);
+        text.setTextSize(20 * density);
         text.setTextSize(10 * density);
         text.setColor(MUTED);
         text.setTextAlign(Paint.Align.LEFT);
@@ -1255,7 +1428,7 @@ public class TouchControls extends View {
         float tabW = (panel.width() - pad * 2) / TABS.length;
         for (int t = 0; t < TABS.length; t++) {
             RectF r = new RectF(panel.left + pad + t * tabW, tabTop, panel.left + pad + (t + 1) * tabW, tabTop + tabH);
-            tabRects[t] = r;
+            tabRects[t] = new RectF(r.left, r.top - 6 * density, r.right, r.bottom + 6 * density);  // 44 dp to hit
             boolean on = t == panelTab;
             text.setColor(on ? 0xffffffff : MUTED);
             c.drawText(loc(TAB_NAMES[t]), r.centerX(), r.centerY() + 5 * density, text);
@@ -1267,23 +1440,25 @@ public class TouchControls extends View {
         int[] shown = TABS[panelTab];
         int rows = Math.max(2, (shown.length + 1) / 2);
         float top = tabTop + tabH + 8 * density;
-        float rowH = Math.min(52 * density, (panel.bottom - 70 * density - top) / rows);
+        float rowH = Math.min(52 * density, (panel.bottom - 84 * density - top) / rows);
         float colW = (panel.width() - pad * 3) / 2;
         for (RectF r : leftArrows) r.setEmpty();
         for (RectF r : rightArrows) r.setEmpty();
+        for (RectF r : rowRects) r.setEmpty();
         text.setTextSize(Math.min(15 * density, rowH * 0.42f));
         for (int k = 0; k < shown.length; k++) {
             int i = shown[k];
             Setting s = settings[i];
             float colLeft = panel.left + pad + (k / rows) * (colW + pad), colRight = colLeft + colW;
             float y = top + rowH * (k % rows) + rowH / 2;
+            rowRects[i].set(colLeft, y - rowH / 2, colRight, y + rowH / 2);
             text.setTextAlign(Paint.Align.LEFT);
             text.setColor(0xffe0e0e0);
             String label = loc(s.label) + (s.restart ? " *" : "");
             drawFit(c, label, colLeft, y + 5 * density, colW - 128 * density);  // up to the "<"
             float vx = colRight - 62 * density;
-            leftArrows[i].set(vx - 64 * density, y - rowH / 2, vx - 32 * density, y + rowH / 2);
-            rightArrows[i].set(vx + 32 * density, y - rowH / 2, vx + 64 * density, y + rowH / 2);
+            leftArrows[i].set(vx - 76 * density, y - rowH / 2, vx - 32 * density, y + rowH / 2);
+            rightArrows[i].set(vx + 32 * density, y - rowH / 2, vx + 76 * density, y + rowH / 2);
             text.setTextAlign(Paint.Align.CENTER);
             text.setColor(ACCENT);
             c.drawText("<", leftArrows[i].centerX(), y + 5 * density, text);
@@ -1296,8 +1471,23 @@ public class TouchControls extends View {
             c.drawLine(colLeft, y + rowH / 2, colRight, y + rowH / 2, edge);
         }
         text.setTextAlign(Paint.Align.CENTER);
-        float by = panel.bottom - 32 * density, pillW = 140 * density, gap = 10 * density, ph = 17 * density;
-        float x0 = panel.centerX() - pillW * 2 - gap * 1.5f;
+        helpRect.setEmpty();
+        if (TABS[panelTab][0] == S_CAM) {  // Controls: the free cell at the end of the second column
+            float cx = panel.right - pad - colW / 2, cy = top + rowH * (rows - 0.5f);
+            helpRect.set(cx - 90 * density, cy - 17 * density, cx + 90 * density, cy + 17 * density);
+            drawPill(c, helpRect, Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"), false);
+        }
+        float by = panel.bottom - 30 * density, gap = 8 * density, ph = 22 * density;
+        float pillW = Math.min(140 * density, (panel.width() - gap * 6) / 5);
+        float x0 = panel.centerX() - pillW * 2.5f - gap * 2;
+        if (hint >= 0) {
+            text.setTextSize(12 * density);
+            text.setColor(PALE);
+            drawFit(c, loc(HINTS[hint]), panel.centerX(), by - ph - 8 * density, panel.width() - pad * 2);
+        }
+        defaultsRect.set(x0 + (pillW + gap) * 4, by - ph, x0 + (pillW + gap) * 4 + pillW, by + ph);
+        drawPill(c, defaultsRect, confirmDefaults ? Lang.tr("TAP AGAIN", "ЕЩЁ РАЗ", "ЩЕ РАЗ")
+                : Lang.tr("DEFAULTS", "СБРОС", "СКИНУТИ"), confirmDefaults);
         layoutRect.set(x0, by - ph, x0 + pillW, by + ph);
         drawPill(c, layoutRect, Lang.tr("LAYOUT", "РАСКЛАДКА", "РОЗКЛАДКА"), false);
         logsRect.set(x0 + pillW + gap, by - ph, x0 + pillW * 2 + gap, by + ph);
@@ -1315,6 +1505,72 @@ public class TouchControls extends View {
         drawPill(c, closeRect, Lang.tr("CLOSE", "ЗАКРЫТЬ", "ЗАКРИТИ"), false);
     }
 
+    private static final String[] HELP = {  // the words of the button and wheel labels
+            "Draw a sword in the Fight wheel: Steel for people, Silver for monsters."
+                    + "|Меч - в колесе «Бой»: Стальной против людей, Серебро против чудовищ."
+                    + "|Меч - у колесі «Бій»: Сталевий проти людей, Срібло проти чудовиськ.",
+            "Turn the camera: put the centre dot on the enemy (his name shows), tap Attack once."
+                    + "|Наведите точку в центре на врага (появится его имя) и нажмите «Удар» один раз."
+                    + "|Наведіть точку в центрі на ворога (з'явиться його ім'я) та натисніть «Удар» один раз.",
+            "When Attack lights up (not on Hard), tap again: the combo goes on. Tapping early breaks it."
+                    + "|Когда «Удар» загорится (не на высокой сложности), нажмите снова: серия продолжится. Раньше - сорвётся."
+                    + "|Коли «Удар» засвітиться (не на високій складності), натисніть знову: серія триватиме. Раніше - зірветься.",
+            "Styles: Strong - armoured, slow foes; Fast - quick ones; Group - several at once."
+                    + "|Стили: Силовой - бронированные и медленные, Быстрый - шустрые, Групповой - несколько."
+                    + "|Стилі: Силовий - броньовані й повільні, Швидкий - прудкі, Груповий - кілька.",
+            "Dodge: tap Dodge; the stick sets the direction."
+                    + "|Уворот: кнопка «Уворот», направление задаёт стик."
+                    + "|Ухил: кнопка «Ухил», напрямок задає стік.",
+            "Sign: choose it in the Wheel, then tap Sign."
+                    + "|Знак: выберите в колесе «Знаки», затем нажмите «Знак»."
+                    + "|Знак: виберіть у колесі «Знаки», потім натисніть «Знак».",
+            "Pause stops time: think and give orders."
+                    + "|«Пауза» останавливает время: обдумайте и отдайте приказы."
+                    + "|«Пауза» зупиняє час: обдумайте й віддайте накази."};
+
+    private void closeHelp() {
+        helpOpen = false;
+        helpPointer = -1;
+        prefs.edit().putBoolean("help_seen", true).apply();
+        invalidate();
+    }
+
+    private void drawHelp(Canvas c) {
+        c.drawColor(0x99000000);
+        float w = Math.min(getWidth() * 0.96f, 760 * density), h = Math.min(getHeight() * 0.96f, 340 * density);
+        RectF r = new RectF((getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2);
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(0xf017110b);
+        c.drawRoundRect(r, 14 * density, 14 * density, fill);
+        edge.setStyle(Paint.Style.STROKE);
+        edge.setStrokeWidth(2 * density);
+        edge.setColor(ACCENT);
+        c.drawRoundRect(r, 14 * density, 14 * density, edge);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTextSize(20 * density);
+        text.setColor(ACCENT);
+        c.drawText(Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"), r.centerX(), r.top + 34 * density, text);
+        float top = r.top + 48 * density, row = (r.bottom - 30 * density - top) / HELP.length;
+        text.setTextSize(Math.min(16 * density, row * 0.55f));
+        float size = text.getTextSize(), widest = 0;
+        for (String s : HELP) widest = Math.max(widest, text.measureText(loc(s)));
+        float room = w - 56 * density;  // one size for all lines, so the longest fits
+        if (widest > room) text.setTextSize(size * room / widest);
+        text.setTextAlign(Paint.Align.LEFT);
+        for (int i = 0; i < HELP.length; i++) {
+            float y = top + row * (i + 0.5f) + text.getTextSize() * 0.35f;
+            fill.setColor(ACCENT);
+            c.drawCircle(r.left + 22 * density, y - text.getTextSize() * 0.35f, 3 * density, fill);
+            text.setColor(i == 2 ? 0xffffd58a : TXT);
+            c.drawText(loc(HELP[i]), r.left + 34 * density, y, text);
+        }
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTextSize(11 * density);
+        text.setColor(MUTED);
+        c.drawText(Lang.tr("Tap to close. Again: gear, Controls.", "Нажмите, чтобы закрыть. Снова: шестерёнка, «Управление».",
+                "Торкніться, щоб закрити. Знову: шестерня, «Керування»."), r.centerX(), r.bottom - 11 * density, text);
+    }
+
     /** A line of text, made smaller when it is wider than `room`. */
     private void drawFit(Canvas c, String s, float x, float y, float room) {
         float size = text.getTextSize(), w = text.measureText(s);
@@ -1327,7 +1583,7 @@ public class TouchControls extends View {
         c.drawColor(0x66000000);
         drawStick(c);
         for (Button b : buttons) drawButton(c, b);
-        float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 128 * density;  // below the two rows of buttons
+        float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 146 * density;  // below the two rows of buttons
         text.setTextSize(13 * density);
         text.setColor(TXT);
         drawFit(c, Lang.tr("Drag the buttons and the stick, tap one to resize it",
@@ -1368,7 +1624,7 @@ public class TouchControls extends View {
         }
         if (ui) {
             fill.setStyle(Paint.Style.FILL);
-            if (paused) drawPill(c, resumeRect, Lang.tr("CONTINUE", "ПРОДОЛЖИТЬ", "ПРОДОВЖИТИ"), true);
+            if (paused && !ourPause) drawPill(c, resumeRect, Lang.tr("CONTINUE", "ПРОДОЛЖИТЬ", "ПРОДОВЖИТИ"), true);
             disc(c, kbX, kbY, 17 * density, moreOpen);
             drawIcon(c, "more", kbX, kbY, 9 * density, PALE);
             String[] side = {null, null, Lang.tr("RMB", "ПКМ", "ПКМ"), Lang.tr("BACK", "НАЗАД", "НАЗАД"), Lang.tr("VIEW", "ВИД", "ВИД"), "ABC"};
@@ -1381,6 +1637,7 @@ public class TouchControls extends View {
                 c.drawText(side[i], sx, kbY + text.getTextSize() * 0.35f, text);
             }
         } else {
+            drawAim(c);
             drawStick(c);
             for (Button b : buttons) if (visible(b) && !(wheelOpen && b.right)) drawButton(c, b);
             if (wheelOpen) drawWheel(c);
@@ -1388,5 +1645,6 @@ public class TouchControls extends View {
         if (!gearRect.isEmpty()) drawGear(c);
         if (showFps) drawPerf(c);
         if (panelOpen) drawPanel(c);
+        if (helpOpen) drawHelp(c);
     }
 }
