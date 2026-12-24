@@ -188,6 +188,11 @@ void Fatal(const char* fmt, ...) {
     va_end(ap);
     Log("FATAL: %s", buf);
     VulkanDriverAbandon();  // not the driver's fault: the next start keeps trying Turnip
+#ifdef __ANDROID__
+    // An exit is not a crash to Android: without this the app just vanished (SetupActivity says so on the next start).
+    if (g_data_dir)
+        if (FILE* f = fopen((std::string(g_data_dir) + "/exit_reason.txt").c_str(), "w")) fputs("70", f), fclose(f);
+#endif
     _exit(70);
 }
 

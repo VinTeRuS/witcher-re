@@ -838,6 +838,9 @@ void InitClientSize(int window_w, int window_h) {
 #endif
     g_window_w = window_w;
     g_window_h = window_h;
+    // Below 600 lines the engine creates no Direct3D device and calls through the null pointer at start (540 and 576
+    // did, 600 did not).
+    if (rh > 0) rh = std::max(rh, 600);
     if (rh > 0 && window_h > 0) {
         g_height = rh;
         g_width = (rh * window_w / window_h + 4) & ~7;
@@ -902,3 +905,14 @@ bool PresentRect(int* x, int* y, int* w, int* h) {
 }
 
 }  // namespace native
+
+// Console command enableCutsceneViewport. "-1" (dialogues and cutscenes) letterboxes to 16:9 with a viewport of
+// width * 9 / 16 / height of the screen: over 1 on a wider screen (1.25 at 20:9), a viewport larger than the screen,
+// and the 3D picture stands still while sound and subtitles go on. There it gets the command's own "1", the whole screen.
+extern "C" void __real_f_004484f0(Ctx* c);
+extern "C" void __wrap_f_004484f0(Ctx* c) {
+    const uint32_t args = R32(c->esp + 4), screen = R32(0x00ee47b4);
+    if (args && screen && !std::strncmp(native::Str(args), "-1", 2) && R32(screen + 0xa0) * 9 > R32(screen + 0xa4) * 16)
+        W32(c->esp + 4, args + 1);
+    __real_f_004484f0(c);
+}

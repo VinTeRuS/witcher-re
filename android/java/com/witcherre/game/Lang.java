@@ -26,15 +26,6 @@ final class Lang {
         return l.equals("ru") ? RU : l.equals("uk") ? UK : EN;
     }
 
-    static boolean ru() {
-        return current() == RU;
-    }
-
-    /** shortcut: texts without a Ukrainian version show the Russian one. */
-    static String tr(String en, String ru) {
-        return current() == EN ? en : ru;
-    }
-
     static String tr(String en, String ru, String uk) {
         int l = current();
         return l == EN ? en : l == UK ? uk : ru;

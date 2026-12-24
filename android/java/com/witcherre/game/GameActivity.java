@@ -46,7 +46,7 @@ public class GameActivity extends SDLActivity {
         try {
             startActivityForResult(i, PICK_DRIVER);
         } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(this, "No file picker on this phone", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.tr("No file picker on this phone", "На телефоне нет выбора файлов", "На телефоні немає вибору файлів"), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -86,8 +86,11 @@ public class GameActivity extends SDLActivity {
             ok = false;
         }
         tmp.delete();
-        Toast.makeText(this, ok ? "GPU driver installed: restart the game to use it"
-                : "Not a Vulkan driver (.so) or a .zip with one", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, ok
+                ? Lang.tr("GPU driver installed: restart the game to use it", "Драйвер установлен: перезапустите игру",
+                        "Драйвер встановлено: перезапустіть гру")
+                : Lang.tr("Not a Vulkan driver (.so) or a .zip with one", "Это не драйвер Vulkan (.so) и не .zip с ним",
+                        "Це не драйвер Vulkan (.so) і не .zip з ним"), Toast.LENGTH_LONG).show();
     }
 
     @Override
@@ -111,7 +114,7 @@ public class GameActivity extends SDLActivity {
      * by turns, which judders even at a fair frame rate, and 60 fps cannot be even there. The game's window asks for the
      * 60 Hz mode (60 and 30 fps are whole refreshes); with the 45 fps limit it asks for 90 Hz (45 is every second one).
      */
-    private void pickRefreshRate() {
+    void pickRefreshRate() {
         android.view.Display display = getWindowManager().getDefaultDisplay();
         if (display == null) return;
         // the settings panel stores the index of the choice: Нет, 30, 45, 60
@@ -185,7 +188,6 @@ public class GameActivity extends SDLActivity {
     @Override
     public void onBackPressed() {
         // the game's own menu / back, instead of leaving the app
-        org.libsdl.app.SDLActivity.onNativeKeyDown(android.view.KeyEvent.KEYCODE_ESCAPE);
-        org.libsdl.app.SDLActivity.onNativeKeyUp(android.view.KeyEvent.KEYCODE_ESCAPE);
+        if (controls != null) controls.back();
     }
 }

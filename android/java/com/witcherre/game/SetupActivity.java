@@ -118,18 +118,20 @@ public class SetupActivity extends Activity {
         }
         java.util.List<String> lack = missing(found);
         if (!lack.isEmpty()) {
-            showHelp(app, shared, found.getAbsolutePath() + " is missing: " + String.join(", ", lack));
+            showHelp(app, shared, found.getAbsolutePath() + Lang.tr(" is missing: ", ": не хватает файлов: ", ": бракує файлів: ")
+                    + String.join(", ", lack));
             return;
         }
         File shared2 = found == app ? null : shared;
         if (showExitCode(shared2)) return;
         if (crashedLastTime()) {
             new android.app.AlertDialog.Builder(this)
-                    .setTitle(Lang.tr("The game crashed last time", "Игра в прошлый раз вылетела"))
+                    .setTitle(Lang.tr("The game crashed last time", "Игра в прошлый раз вылетела", "Минулого разу гра вилетіла"))
                     .setMessage(Lang.tr("Send the logs to the developer? They help to fix the crash.",
-                            "Отправить логи разработчику? По ним можно найти причину."))
-                    .setPositiveButton(Lang.tr("Send logs", "Отправить логи"), (d, w) -> LogSender.send(this))
-                    .setNegativeButton(Lang.tr("Play", "Играть"), (d, w) -> launch(shared2))
+                            "Отправить логи разработчику? По ним можно найти причину.",
+                            "Надіслати логи розробнику? За ними можна знайти причину."))
+                    .setPositiveButton(Lang.tr("Send logs", "Отправить логи", "Надіслати логи"), (d, w) -> LogSender.send(this))
+                    .setNegativeButton(Lang.tr("Play", "Играть", "Грати"), (d, w) -> launch(shared2))
                     .setCancelable(false)
                     .show();
             return;
@@ -179,10 +181,12 @@ public class SetupActivity extends Activity {
         }
         f.delete();
         new android.app.AlertDialog.Builder(this)
-                .setTitle(Lang.tr("The game stopped", "Игра остановилась"))
+                .setTitle(Lang.tr("The game stopped", "Игра остановилась", "Гра зупинилася"))
                 .setMessage(Lang.tr("The game closed by itself (exit code " + code + "). The details are in the game log.",
-                        "Игра закрылась сама (код выхода " + code + "). Подробности в журнале игры."))
+                        "Игра закрылась сама (код выхода " + code + "). Подробности в журнале игры.",
+                        "Гра закрилася сама (код виходу " + code + "). Подробиці в журналі гри."))
                 .setPositiveButton("OK", (d, w) -> launch(gameDir))
+                .setNeutralButton(Lang.tr("Send logs", "Отправить логи", "Надіслати логи"), (d, w) -> LogSender.send(this))
                 .setCancelable(false)
                 .show();
         return true;
@@ -293,28 +297,44 @@ public class SetupActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(32), dp(24), dp(32), dp(24));
-        col.addView(text(problem == null ? "Game files not found" : "Some game files are missing", 22, true));
+        col.addView(text(problem == null
+                ? Lang.tr("Game files not found", "Файлы игры не найдены", "Файли гри не знайдено")
+                : Lang.tr("Some game files are missing", "Не все файлы игры на месте", "Не всі файли гри на місці"), 22, true));
         if (problem != null) {
             TextView p = text(problem, 15, true);
             p.setTextColor(Color.rgb(255, 120, 100));
             col.addView(p);
         }
-        col.addView(text("Copy the System and Data folders of your installed The Witcher: Enhanced Edition from the PC, plus "
-                + "an extra folder with d3dx9_35.dll, msvcr80.dll and msvcp80.dll, to one of these places:", 15, false));
+        col.addView(text(Lang.tr(
+                "Copy the System and Data folders of your installed The Witcher: Enhanced Edition from the PC, plus "
+                + "an extra folder with d3dx9_35.dll, msvcr80.dll and msvcp80.dll, to one of these places:",
+                "Скопируйте с ПК папки System и Data установленной игры The Witcher: Enhanced Edition и папку extra "
+                + "с файлами d3dx9_35.dll, msvcr80.dll и msvcp80.dll в одно из этих мест:",
+                "Скопіюйте з ПК теки System і Data встановленої гри The Witcher: Enhanced Edition і теку extra "
+                + "з файлами d3dx9_35.dll, msvcr80.dll і msvcp80.dll в одне з цих місць:"), 15, false));
         col.addView(text("1. " + (app != null ? app.getAbsolutePath() : "Android/data/" + getPackageName()
-                + "/files/game") + "\n   The folder exists now. On Android 11+ most file managers cannot open "
-                + "Android/data; copy from a PC over USB, or use option 2.", 14, false));
-        String access = hasSharedAccess() ? "access granted" : "needs file access: tap the button below";
-        col.addView(text("2. " + shared.getAbsolutePath() + "\n   Any file manager can open it (" + access + ").",
+                + "/files/game") + "\n   " + Lang.tr(
+                "The folder exists now. On Android 11+ most file managers cannot open Android/data; copy from a PC "
+                + "over USB, or use option 2.",
+                "Папка уже создана. На Android 11+ большинство файловых менеджеров не открывают Android/data: "
+                + "копируйте с ПК по USB или используйте вариант 2.",
+                "Теку вже створено. На Android 11+ більшість файлових менеджерів не відкривають Android/data: "
+                + "копіюйте з ПК через USB або скористайтеся варіантом 2."), 14, false));
+        String access = hasSharedAccess() ? Lang.tr("access granted", "доступ разрешён", "доступ надано")
+                : Lang.tr("needs file access: tap the button below", "нужен доступ к файлам: кнопка ниже",
+                        "потрібен доступ до файлів: кнопка нижче");
+        col.addView(text("2. " + shared.getAbsolutePath() + "\n   " + Lang.tr("Any file manager can open it",
+                "Её открывает любой файловый менеджер", "Її відкриває будь-який файловий менеджер") + " (" + access + ").",
                 14, false));
-        col.addView(text("Then tap Check again.", 15, false));
+        col.addView(text(Lang.tr("Then tap Check again.", "Потом нажмите «Проверить снова».",
+                "Потім натисніть «Перевірити знову»."), 15, false));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.START);
-        row.addView(button("Check again", this::check));
-        if (!hasSharedAccess()) row.addView(button("Allow file access", this::requestAccess));
-        row.addView(button("Exit", this::finish));
+        row.addView(button(Lang.tr("Check again", "Проверить снова", "Перевірити знову"), this::check));
+        if (!hasSharedAccess()) row.addView(button(Lang.tr("Allow file access", "Разрешить доступ", "Надати доступ"), this::requestAccess));
+        row.addView(button(Lang.tr("Exit", "Выход", "Вихід"), this::finish));
         row.addView(button("Telegram", () -> openSupport(this)));
         col.addView(row);
         TextView credit = text(CREDIT + " \u00b7 " + CREDIT_URL, 12, false);

@@ -523,7 +523,7 @@ K(VirtualAlloc) {
         }
     }
     uint32_t r = PageAlloc(size, addr);
-    if (size >= (64u << 10)) Log("VirtualAlloc(%08x, %x KiB, type %x) -> %08x", addr, size >> 10, Arg(c, 2), r);
+    if (size >= (1u << 20)) Log("VirtualAlloc(%08x, %x KiB, type %x) -> %08x", addr, size >> 10, Arg(c, 2), r);
     if (r && (Arg(c, 3) & 0xf0)) {
         g_exec_regions.push_back({r, size});
         Log("VirtualAlloc(%08x, %x, prot %x) -> %08x  (executable)", addr, size, Arg(c, 3), r);

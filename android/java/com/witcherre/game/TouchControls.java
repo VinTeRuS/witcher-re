@@ -159,8 +159,8 @@ public class TouchControls extends View {
     private static final int S_OPACITY = 4, S_SCALE = 5, S_CAM = 6, S_VIBRATE = 7, S_FPS = 8, S_LANG = 9, S_INVERT = 10,
             S_LABELS = 11, S_DXVK = 12, S_VKDRV = 13;
     private final Setting[] settings = {
-        new Setting("Resolution|Разрешение|Роздільність", "render_height", new String[] {AUTO, "540p", "720p", "900p", "1080p"},
-                new int[] {-1, 540, 720, 900, 1080}, 0, true, true),
+        new Setting("Resolution|Разрешение|Роздільність", "render_height", new String[] {AUTO, "600p", "720p", "900p", "1080p"},
+                new int[] {-1, 600, 720, 900, 1080}, 0, true, true),
         new Setting("FPS limit|Лимит FPS|Ліміт FPS", "fps_limit", new String[] {OFF, "30", "45", "60"},
                 new int[] {0, 30, 45, 60}, 3, true, false),  // default: kDefaultFpsLimit (guest.h)
         new Setting("Screen|Экран|Екран", "render_max_aspect", new String[] {"Full|Во весь экран|На весь екран", "16:9"},
@@ -199,6 +199,7 @@ public class TouchControls extends View {
     private int panelTab = 0;
     private final RectF[] tabRects = new RectF[TABS.length];
     private final SharedPreferences prefs;
+    private float unit;  // pixels per layout dp: density times the size setting, capped to what the screen holds
     private float opacity = 1f, scale = 1f, camGain = LOOK_GAIN;
     private boolean vibrate = true, showFps, invertY, showLabels = true;
     private boolean panelOpen, restartNeeded, moreOpen, rightTap;  // rightTap: the next touch is a right click
@@ -364,7 +365,9 @@ public class TouchControls extends View {
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         kbX = 28 * density;
         kbY = 150 * density;  // below the HUD's medallion and style icons
-        final float u = density * scale;
+        // at 120-140% a small phone has no room: buttons would cover each other and the edge
+        unit = density * Math.min(scale, Math.max(0.8f, Math.min(w / (640 * density), h / (290 * density))));
+        final float u = unit;
         for (Button b : buttons) {
             b.r = b.sizeDp * u * b.size;
             if (b.customX >= 0) {
@@ -392,7 +395,7 @@ public class TouchControls extends View {
 
     /** The gear is one of the left edge buttons in menus and sits next to MENU in the game. */
     private void placeGear() {
-        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX : 255 * density * scale, cy = ui && !editing ? kbY + 44 * density : 28 * density * scale;
+        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX : 255 * unit, cy = ui && !editing ? kbY + 44 * density : 28 * unit;
         gearRect.set(cx - r, cy - r, cx + r, cy + r);
     }
 
@@ -437,7 +440,7 @@ public class TouchControls extends View {
             wheelMoved = false;
             wheelPointer = pointer;
             wheelPick = -1;
-            float room = (WHEEL_R + WHEEL_ITEM) * density * scale;
+            float room = (WHEEL_R + WHEEL_ITEM) * unit;
             wheelX = Math.max(room, Math.min(getWidth() - room, b.cx));
             wheelY = Math.max(room, Math.min(getHeight() - room, b.cy));
             return;
@@ -480,7 +483,7 @@ public class TouchControls extends View {
     /** The wheel's entry in the direction of the point; -1 near the centre. */
     private int wheelAt(float x, float y) {
         float dx = x - wheelX, dy = y - wheelY;
-        if (Math.hypot(dx, dy) < WHEEL_R * 0.4f * density * scale) return -1;
+        if (Math.hypot(dx, dy) < WHEEL_R * 0.4f * unit) return -1;
         return (int) Math.round(Math.toDegrees(Math.atan2(dx, -dy)) * wheel.length / 360 + wheel.length) % wheel.length;
     }
 
@@ -559,10 +562,7 @@ public class TouchControls extends View {
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (dragPointer >= 0) break;
                 if (doneRect.contains(x, y)) {
-                    saveLayout();
-                    editing = false;
-                    moreOpen = false;
-                    placeGear();
+                    finishEditing();
                     buzz();
                     break;
                 }
@@ -640,6 +640,31 @@ public class TouchControls extends View {
         }
     }
 
+    /** The gear is drawn small in menus; its target is at least 44 dp. */
+    private boolean onGear(float x, float y) {
+        float half = Math.max(gearRect.width() / 2, 22 * density);
+        return Math.abs(x - gearRect.centerX()) <= half && Math.abs(y - gearRect.centerY()) <= half;
+    }
+
+    /** The phone's back button: closes what the overlay has open, else the game's Esc, held long enough to be read. */
+    void back() {
+        if (panelOpen) panelOpen = false;
+        else if (editing) finishEditing();
+        else if (wheelOpen) closeWheel(-1);
+        else tapKey(K_PAUSE);
+        invalidate();
+    }
+
+    private void finishEditing() {
+        saveLayout();
+        editing = false;
+        moreOpen = false;
+        dragPointer = -1;
+        dragButton = null;
+        dragStick = false;
+        placeGear();
+    }
+
     // ---- touch ----
     @Override
     public boolean onTouchEvent(MotionEvent e) {
@@ -655,14 +680,15 @@ public class TouchControls extends View {
             invalidate();
             return true;
         }
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) gearPointer = -1;
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (gearRect.contains(x, y)) {
+            if (onGear(x, y)) {
                 gearPointer = id;
                 return true;
             }
         } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && id == gearPointer) {
             gearPointer = -1;
-            if (gearRect.contains(x, y)) {
+            if (onGear(x, y)) {
                 releaseAll();
                 panelOpen = true;
                 buzz();
@@ -707,10 +733,12 @@ public class TouchControls extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 if (wheelOpen && wheelPointer < 0) {  // opened by a tap: this touch picks, or closes it
-                    float d = (float) Math.hypot(x - wheelX, y - wheelY);
-                    closeWheel(d <= (WHEEL_R + WHEEL_ITEM * 1.4f) * density * scale ? wheelAt(x, y) : -1);
-                    invalidate();
-                    return true;
+                    boolean onWheel = Math.hypot(x - wheelX, y - wheelY) <= (WHEEL_R + WHEEL_ITEM * 1.4f) * unit;
+                    closeWheel(onWheel ? wheelAt(x, y) : -1);
+                    if (onWheel) {
+                        invalidate();
+                        return true;
+                    }
                 }
                 Button hit = null;
                 for (Button b : buttons) {
@@ -839,8 +867,10 @@ public class TouchControls extends View {
                 }
             }
             buzz();
-            if (s.key.equals("fps_limit")) nativeSetFpsLimit(s.value());
-            else if (s.restart) restartNeeded = true;
+            if (s.key.equals("fps_limit")) {
+                nativeSetFpsLimit(s.value());
+                if (getContext() instanceof GameActivity) ((GameActivity) getContext()).pickRefreshRate();
+            } else if (s.restart) restartNeeded = true;
             if (s.engine) writeEngineSettings();
             if (i == S_LANG) {
                 prefs.edit().putInt("ui_lang", s.value()).apply();
@@ -1086,7 +1116,7 @@ public class TouchControls extends View {
 
 
     private void drawWheel(Canvas c) {
-        float u = density * scale;
+        float u = unit;
         for (int i = 0; i < wheel.length; i++) {
             double t = Math.toRadians(360.0 * i / wheel.length);
             float x = wheelX + (float) Math.sin(t) * WHEEL_R * u, y = wheelY - (float) Math.cos(t) * WHEEL_R * u;
@@ -1158,11 +1188,12 @@ public class TouchControls extends View {
         } catch (UnsatisfiedLinkError e) {
             return;
         }
-        text.setTextSize(12 * density);
-        text.setTextAlign(Paint.Align.LEFT);
+        // bottom centre: the HUD has the top left, the thumbs the bottom corners
+        text.setTextSize(11 * density);
         text.setColor(fps >= 50 ? 0xffffe2b0 : fps >= 28 ? 0xffffd060 : 0xffff7a6a);
-        c.drawText(line, 16 * density, 86 * density, text);
-        text.setTextAlign(Paint.Align.CENTER);
+        text.setShadowLayer(2 * density, 0, 0, 0xff0a0705);
+        c.drawText(line, getWidth() / 2f, getHeight() - 5 * density, text);
+        text.clearShadowLayer();
     }
 
     private void drawPanel(Canvas c) {
@@ -1221,7 +1252,8 @@ public class TouchControls extends View {
             float y = top + rowH * (k % rows) + rowH / 2;
             text.setTextAlign(Paint.Align.LEFT);
             text.setColor(0xffe0e0e0);
-            c.drawText(loc(s.label) + (s.restart ? " *" : ""), colLeft, y + 5 * density, text);
+            String label = loc(s.label) + (s.restart ? " *" : "");
+            drawFit(c, label, colLeft, y + 5 * density, colW - 128 * density);  // up to the "<"
             float vx = colRight - 62 * density;
             leftArrows[i].set(vx - 64 * density, y - rowH / 2, vx - 32 * density, y + rowH / 2);
             rightArrows[i].set(vx + 32 * density, y - rowH / 2, vx + 64 * density, y + rowH / 2);
@@ -1231,11 +1263,7 @@ public class TouchControls extends View {
             c.drawText(">", rightArrows[i].centerX(), y + 5 * density, text);
             text.setColor(0xffffffff);
             String shownValue = loc(s.names[s.index]);
-            float size = text.getTextSize(), room = 60 * density;  // between the arrows
-            float w = text.measureText(shownValue);
-            if (w > room) text.setTextSize(size * room / w);
-            c.drawText(shownValue, vx, y + 5 * density, text);
-            text.setTextSize(size);
+            drawFit(c, shownValue, vx, y + 5 * density, 60 * density);  // between the arrows
             edge.setStrokeWidth(0.6f * density);
             edge.setColor(0x40ffffff);
             c.drawLine(colLeft, y + rowH / 2, colRight, y + rowH / 2, edge);
@@ -1253,11 +1281,19 @@ public class TouchControls extends View {
         } else {
             text.setTextSize(10 * density);
             text.setColor(MUTED);
-            c.drawText(Lang.tr("* applies after a restart", "* применяется после перезапуска", "* застосовується після перезапуску"),
-                    restartRect.centerX(), by + 4 * density, text);
+            drawFit(c, Lang.tr("* applies after a restart", "* после перезапуска", "* після перезапуску"),
+                    restartRect.centerX(), by + 4 * density, pillW);
         }
         closeRect.set(x0 + (pillW + gap) * 3, by - ph, x0 + (pillW + gap) * 3 + pillW, by + ph);
         drawPill(c, closeRect, Lang.tr("CLOSE", "ЗАКРЫТЬ", "ЗАКРИТИ"), false);
+    }
+
+    /** A line of text, made smaller when it is wider than `room`. */
+    private void drawFit(Canvas c, String s, float x, float y, float room) {
+        float size = text.getTextSize(), w = text.measureText(s);
+        if (w > room) text.setTextSize(size * room / w);
+        c.drawText(s, x, y, text);
+        text.setTextSize(size);
     }
 
     private void drawEditor(Canvas c) {
@@ -1267,9 +1303,10 @@ public class TouchControls extends View {
         float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 128 * density;  // below the two rows of buttons
         text.setTextSize(13 * density);
         text.setColor(TXT);
-        c.drawText(Lang.tr("Drag the buttons and the stick, tap one to resize it",
+        drawFit(c, Lang.tr("Drag the buttons and the stick, tap one to resize it",
                 "Перетаскивайте кнопки и стик, нажмите на кнопку, чтобы изменить её размер",
-                "Перетягуйте кнопки та стик, торкніться кнопки, щоб змінити її розмір"), cx, top + 62 * density, text);
+                "Перетягуйте кнопки та стик, торкніться кнопки, щоб змінити її розмір"), cx, top + 62 * density,
+                2 * Math.min(cx, getWidth() - cx) - 16 * density);
         resetRect.set(cx - 162 * density, top, cx - 12 * density, top + 38 * density);
         doneRect.set(cx + 12 * density, top, cx + 162 * density, top + 38 * density);
         drawPill(c, resetRect, Lang.tr("RESET", "СБРОС", "СКИНУТИ"), false);
@@ -1304,7 +1341,7 @@ public class TouchControls extends View {
         }
         if (ui) {
             fill.setStyle(Paint.Style.FILL);
-            String[] side = {"ABC", null, Lang.tr("RMB", "ПКМ", "ПКМ"), Lang.tr("SKIP", "ПРОП.", "ПРОП."), Lang.tr("VIEW", "ВИД", "ВИД")};
+            String[] side = {"ABC", null, Lang.tr("RMB", "ПКМ", "ПКМ"), Lang.tr("BACK", "НАЗАД", "НАЗАД"), Lang.tr("VIEW", "ВИД", "ВИД")};
             for (int i = 0; i < side.length; i++) {
                 if (side[i] == null) continue;
                 float sy = kbY + 44 * i * density;

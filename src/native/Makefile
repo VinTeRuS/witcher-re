@@ -42,7 +42,6 @@ RECOMP_EXTRA := $(if $(filter 1,$(TSO)),-DRECOMP_TSO)
 # The exe's code does not test the alignment of its accesses: main.cpp emulates the unaligned ones (SIGBUS), functions
 # where they are common are listed in tools/recomp/game.py. The DLLs (codecs, packed data) keep the test.
 TSO_FAULT ?= 1
-$(OUT)/gen/%.o: RECOMP_EXTRA += $(if $(filter 1,$(TSO_FAULT)),-DRECOMP_TSO_FAULT)
 DEP_INCLUDES := -I$(DEPS)/include
 LDFLAGS := -shared -Wl,-Bsymbolic -static-libstdc++ -Wl,--no-undefined -L$(DEPS)/lib -ldxvk_d3d9 -lSDL2 -llog -landroid
 # Adreno: Turnip and libadrenotools from android/build-turnip.sh (arm64 only; built without them otherwise).
@@ -91,6 +90,11 @@ CXXFLAGS += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprof
 OUT := $(OUT)-pgo
 endif
 
+# After the PGO block: a target-specific variable takes OUT as it is here, and PGO=use renames it.
+ifeq ($(PLATFORM),android)
+$(OUT)/gen/%.o: RECOMP_EXTRA += $(if $(filter 1,$(TSO_FAULT)),-DRECOMP_TSO_FAULT)
+endif
+
 SRCS := main.cpp memory.cpp loader.cpp imports.cpp runtime.cpp thread.cpp kernel32.cpp msvcrt.cpp user32.cpp \
         advapi32.cpp misc.cpp d3d9.cpp input.cpp dinput.cpp gamepad.cpp config.cpp watchdog.cpp vulkan_driver.cpp \
         perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp strcmp.cpp scene_gate.cpp
@@ -106,9 +110,9 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 	$(TOOLCHAIN)/aarch64-linux-android29-clang++ -std=c++17 -O2 -fPIE -pie -march=armv8-a -moutline-atomics -static-libstdc++ \
 		-I$(TURNIP)/include -o $@ $< -L$(TURNIP)/lib -ladrenotools -llinkernsbypass -ldl -llog
 
-# --wrap: scene.cpp and anim.cpp replace these guest functions.
+# --wrap: scene.cpp, anim.cpp and user32.cpp replace these guest functions.
 $(OUT)/$(BINARY): $(OBJS)
-	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0,--wrap=f_101f1875,--wrap=f_007f1f20
+	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0,--wrap=f_101f1875,--wrap=f_007f1f20,--wrap=f_004484f0
 
 $(OUT)/%.o: %.cpp guest.h cores.h dxt.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
 	@mkdir -p $(dir $@)

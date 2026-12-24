@@ -25,6 +25,8 @@ void f_005970b0(Ctx* c);
 void f_007b02c0(Ctx* c);
 void f_00765cf0(Ctx* c);
 void f_008492e0(Ctx* c);
+void f_102316b1(Ctx* c);  // d3dx9_35
+void f_1034aa7c(Ctx* c);
 }
 
 namespace {
@@ -150,11 +152,11 @@ extern "C" int GateArrayRemove(Ctx* c) {
 
 namespace {
 const bool g_math_check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
-thread_local bool t_original[5];  // checking: the call underneath is the original's (what it calls is checked too)
-uint64_t g_checked[6], g_differ[6];
+thread_local bool t_original[8];  // checking: the call underneath is the original's (what it calls is checked too)
+uint64_t g_checked[8], g_differ[8];
 
 void Count(int which, bool differs) {
-    static const char* const kNames[6] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list"};
+    static const char* const kNames[8] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter"};
     g_differ[which] += differs;
     const uint64_t n = ++g_checked[which];
     if ((n & (n - 1)) == 0 || n % 100000 == 0 || differs)  // 1, 2, 4, ...: the rare ones show too
@@ -434,5 +436,84 @@ extern "C" int GateUtf8(Ctx* c) {
     }
     c->eax = legal;
     c->esp += 4;
+    return 1;
+}
+
+// Two functions of d3dx9_35 that a frame goes through all the time (hooked in tools/recomp/d3dx9_35.py).
+namespace {
+// f_1034aa7c, D3DXMatrixMultiply (SSE): the same single-precision operations in the same order, no fused multiply-add.
+void MatrixMultiply(const float* a, const float* b, float* out) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    float x[16], y[16], r[16];
+    memcpy(x, a, sizeof x);
+    memcpy(y, b, sizeof y);
+    for (int j = 0; j < 4; j++) {
+        r[j] = (x[0] * y[j] + x[1] * y[4 + j]) + (x[2] * y[8 + j] + x[3] * y[12 + j]);
+        r[4 + j] = ((x[4] * y[j] + x[5] * y[4 + j]) + x[6] * y[8 + j]) + x[7] * y[12 + j];
+        r[8 + j] = ((x[8] * y[j] + x[9] * y[4 + j]) + x[10] * y[8 + j]) + x[11] * y[12 + j];
+        r[12 + j] = (y[j] * x[12] + y[4 + j] * x[13]) + (y[8 + j] * x[14] + y[12 + j] * x[15]);
+    }
+    memcpy(out, r, sizeof r);
+}
+
+// f_102316b1, an effect's GetParameterByName: every parameter's name compared in turn. false: the name goes on behind a
+// parameter's name ("a.b", "a[1]", "a@b"), which is left to the original. eax, ecx, edx: as the original leaves them.
+bool ParameterByName(const Ctx* c, uint32_t& eax, uint32_t& ecx, uint32_t& edx) {
+    const uint32_t self = c->ecx, name = R32(c->esp + 4), count = R32(self + 0xbc);
+    eax = 0, ecx = c->ecx, edx = c->edx;
+    uint32_t entry = count ? R32(self + 0xc0) : 0;
+    for (uint32_t i = 0; i < count; i++, entry += 0x54) {
+        const uint32_t object = R32(R32(self + 0xd4) + R32(entry + 0x18) * 4);
+        const uint32_t base = R32(object + 0x48) ? R32(R32(self + 0x58) + 0x10) : R32(self + 0x24);
+        ecx = base, edx = R32(entry + 4);
+        const uint32_t offset = R32(edx + 8);
+        if (!R32(offset + base) || !(offset + base + 4)) continue;
+        uint32_t a = name, b = offset + base + 4;
+        while (R8(a) == R8(b) && R8(a)) a++, b++;
+        const uint8_t x = R8(a), y = R8(b);
+        ecx = (base & ~0xffu) | x;
+        if (x == y) {
+            eax = entry;
+            return true;
+        }
+        if (!y && (x == '.' || x == '@' || x == '[')) return false;
+    }
+    return true;
+}
+}  // namespace
+
+extern "C" int GateMatrixMultiply(Ctx* c) {
+    if (g_math_check && t_original[6]) return 0;
+    const uint32_t out = R32(c->esp + 4), a = R32(c->esp + 8), b = R32(c->esp + 12);
+    if (g_math_check) {
+        float mine[16];
+        MatrixMultiply(Ptr<float>(a), Ptr<float>(b), mine);
+        t_original[6] = true;
+        f_1034aa7c(c);
+        t_original[6] = false;
+        Count(6, memcmp(mine, Ptr<float>(out), sizeof mine) != 0 || c->eax != out || c->ecx != b || c->edx != out);
+        return 1;
+    }
+    MatrixMultiply(Ptr<float>(a), Ptr<float>(b), Ptr<float>(out));
+    c->eax = out, c->ecx = b, c->edx = out;
+    c->esp += 16;
+    return 1;
+}
+
+extern "C" int GateParameterByName(Ctx* c) {
+    if (g_math_check && t_original[7]) return 0;
+    uint32_t eax, ecx, edx;
+    if (!ParameterByName(c, eax, ecx, edx)) return 0;
+    if (g_math_check) {
+        t_original[7] = true;
+        f_102316b1(c);
+        t_original[7] = false;
+        Count(7, c->eax != eax || c->ecx != ecx || c->edx != edx);
+        return 1;
+    }
+    c->eax = eax, c->ecx = ecx, c->edx = edx;
+    c->esp += 16;
     return 1;
 }

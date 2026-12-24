@@ -27,7 +27,7 @@ public class LogSender extends ContentProvider {
     static final String ZIP = "witcher-logs.zip";
 
     static void send(Context ctx) {
-        Toast.makeText(ctx, Lang.tr("Collecting logs...", "Собираю логи..."), Toast.LENGTH_SHORT).show();
+        Toast.makeText(ctx, Lang.tr("Collecting logs...", "Собираю логи...", "Збираю логи..."), Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
                 File zip = collect(ctx);
@@ -37,15 +37,15 @@ public class LogSender extends ContentProvider {
                         .putExtra(Intent.EXTRA_SUBJECT, "The Witcher Android logs")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 share.setClipData(android.content.ClipData.newRawUri(ZIP, share.getParcelableExtra(Intent.EXTRA_STREAM)));
-                Intent chooser = Intent.createChooser(share, Lang.tr("Send logs", "Отправить логи")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                Intent chooser = Intent.createChooser(share, Lang.tr("Send logs", "Отправить логи", "Надіслати логи")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                     try { ctx.startActivity(chooser); }
-                    catch (Exception e) { Toast.makeText(ctx, Lang.tr("Logs: ", "Логи: ") + e, Toast.LENGTH_LONG).show(); }
+                    catch (Exception e) { Toast.makeText(ctx, Lang.tr("Logs: ", "Логи: ", "Логи: ") + e, Toast.LENGTH_LONG).show(); }
                 });
             } catch (Exception e) {
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                        Toast.makeText(ctx, Lang.tr("Could not collect the logs: ", "Не удалось собрать логи: ") + e + (e.getCause() != null ? " / " + e.getCause() : ""), Toast.LENGTH_LONG).show());
+                        Toast.makeText(ctx, Lang.tr("Could not collect the logs: ", "Не удалось собрать логи: ", "Не вдалося зібрати логи: ") + e + (e.getCause() != null ? " / " + e.getCause() : ""), Toast.LENGTH_LONG).show());
             }
         }).start();
     }

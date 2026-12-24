@@ -14,3 +14,5 @@ SETJMP_IAT = {0x00401290}
 LONGJMP_IAT = {0x00401294}
 SETJMP_TARGETS = {0x0074fa38}   # jmp thunks of the slots above
 LONGJMP_TARGETS = {0x0074fa2c}
+# Run natively by the host (src/native/scene_gate.cpp): D3DXMatrixMultiply and GetParameterByName.
+GATE_HOOKS = {0x0074aa7c: "GateMatrixMultiply", 0x006316b1: "GateParameterByName"}
