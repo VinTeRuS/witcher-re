@@ -491,6 +491,86 @@ static int ReadAim() {
     return 0;
 }
 int TouchAim() { return g_aim; }
+
+// ---- aim help ----
+// The game acts on what is exactly under the screen centre, a mouse's precision. Its world pick (0x41f120: this =
+// internal, out object, out point[3], out number, flag; returns 2 for an object) reads the point from internal+0x29c /
+// +0x2a0. When the centre has no object, the wrapper asks the same pick about points around it and hands over a creature
+// found there. Walls stay walls, since it is the game's own pick. A creature that gets no combat cursor from the game
+// (a friend, a corpse) is let go and skipped for a while. Game's main thread only, but for the switch.
+std::atomic<bool> g_aim_help{false};
+std::atomic<uint64_t> g_aim_calls{0}, g_aim_ns{0};  // extra picks: debug console, "touch cost"
+static struct {
+    int at = -1, next = 0, frames = 0;  // offset in use, next one to try, frames it has been held
+    uint32_t id = 0;
+    struct { uint32_t id; uint64_t until; } skip[8] = {};
+    int skip_next = 0;
+} g_help;
+static const struct { float x, y; } kAround[] = {  // screen heights; nearest first
+    {-0.05f, 0}, {0.05f, 0}, {0, 0.06f}, {0, -0.06f}, {-0.1f, 0}, {0.1f, 0}, {-0.06f, 0.07f}, {0.06f, 0.07f},
+    {-0.15f, 0}, {0.15f, 0}, {-0.12f, 0.08f}, {0.12f, 0.08f}};
+static constexpr int kAroundCount = int(sizeof(kAround) / sizeof(kAround[0]));
+static constexpr uint8_t kCreature = 5;  // the client object's type, +8
+
+static bool AimHelpOn() { return g_aim_help && TouchMode() && TouchLook(); }
+bool AimHeld() { return g_help.at >= 0 && AimHelpOn(); }
+
+template <class Pick>
+void AimAround(Ctx* c, Pick pick) {
+    const Ctx in = *c;
+    const uint32_t self = in.ecx, obj = R32(in.esp + 4), point = R32(in.esp + 8), number = R32(in.esp + 12);
+    pick(c);
+    if (!AimHelpOn() || c->eax == 2) {
+        g_help.at = -1;
+        return;
+    }
+    const uint64_t now = NowMs();
+    if (g_help.at >= 0 && ++g_help.frames > 8 && ReadAim() == 0) {  // held long enough for the game to choose a cursor
+        g_help.skip[g_help.skip_next++ % 8] = {g_help.id, now + 10000};
+        g_help.at = -1;
+    }
+    const Ctx centre = *c;
+    const uint32_t kept[5] = {R32(obj), R32(point), R32(point + 4), R32(point + 8), R32(number)};
+    const uint32_t x = R32(self + 0x29c), y = R32(self + 0x2a0);
+    int cw = 1, ch = 1;
+    ClientSize(&cw, &ch);
+    int held = g_help.at;
+    g_help.at = -1;
+    // One pick costs about 0.16 ms on a PC: two a frame in a fight, one in three frames otherwise.
+    static uint64_t fight_until = 0;
+    static uint32_t frame = 0;
+    if (g_aim) fight_until = now + 6000;
+    const int picks = held >= 0 || now < fight_until ? 2 : ++frame % 3 == 0;
+    for (int i = 0; i < picks; ++i) {
+        const int k = held >= 0 ? held : g_help.next++ % kAroundCount;
+        held = -1;
+        W32(self + 0x29c, uint32_t(int(x) + int(kAround[k].x * ch)));
+        W32(self + 0x2a0, uint32_t(int(y) + int(kAround[k].y * ch)));
+        *c = in;
+        const auto t = std::chrono::steady_clock::now();
+        pick(c);
+        g_aim_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count());
+        ++g_aim_calls;
+        const uint32_t found = c->eax == 2 ? R32(obj) : 0;
+        if (!found || R8(found + 8) != kCreature) continue;
+        const uint32_t id = R32(found + 4);
+        bool skip = false;
+        for (const auto& s : g_help.skip) skip |= s.id == id && s.until > now;
+        if (skip) continue;
+        if (id != g_help.id || !g_help.frames) g_help.frames = 0;
+        g_help.id = id;
+        g_help.at = k;
+        break;
+    }
+    W32(self + 0x29c, x);
+    W32(self + 0x2a0, y);
+    if (g_help.at >= 0) return;
+    g_help.frames = 0;
+    *c = centre;
+    W32(obj, kept[0]);
+    for (uint32_t i = 0; i < 3; ++i) W32(point + 4 * i, kept[1 + i]);
+    W32(number, kept[4]);
+}
 bool PlayerPaused();  // d3d9.cpp
 std::atomic<int> g_text_request{-1};
 // Once per event pump. Soft keyboard: SDL's text input calls have to come from the event thread.
@@ -506,6 +586,17 @@ void PumpTouch() {
 
 }  // namespace native
 
+extern "C" void __real_f_0041f120(Ctx* c);
+extern "C" void __wrap_f_0041f120(Ctx* c) { native::AimAround(c, __real_f_0041f120); }
+// "The object with the name label": while one is shown, 0x421400 asks another pick, for the centre only. Not while the
+// help holds a creature off the centre.
+extern "C" void __real_f_0044e0d0(Ctx* c);
+extern "C" void __wrap_f_0044e0d0(Ctx* c) {
+    const bool ours = R32(c->esp) == 0x00421408 && native::AimHeld();
+    __real_f_0044e0d0(c);
+    if (ours) c->eax = 0;
+}
+
 #ifdef __ANDROID__
 #include <jni.h>
 #define TOUCH(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_witcherre_game_TouchControls_##name
@@ -513,6 +604,7 @@ TOUCH(void, nativeCameraDrag)(JNIEnv*, jclass, jint dx, jint dy) { native::Touch
 TOUCH(jboolean, nativePaused)(JNIEnv*, jclass) { return native::PlayerPaused(); }
 TOUCH(jboolean, nativeMouseLook)(JNIEnv*, jclass) { return native::TouchLook(); }
 TOUCH(jint, nativeAim)(JNIEnv*, jclass) { return native::TouchAim(); }
+TOUCH(void, nativeAimHelp)(JNIEnv*, jclass, jboolean on) { native::g_aim_help = on; }
 TOUCH(void, nativeMouse)(JNIEnv*, jclass, jint button, jboolean down) { native::TouchButton(button, down); }
 TOUCH(void, nativePoint)(JNIEnv*, jclass, jint x, jint y) { native::TouchPoint(x, y); }
 TOUCH(void, nativeTextInput)(JNIEnv*, jclass, jboolean on) { native::g_text_request = on ? 1 : 0; }

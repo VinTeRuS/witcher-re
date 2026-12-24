@@ -110,9 +110,9 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 	$(TOOLCHAIN)/aarch64-linux-android29-clang++ -std=c++17 -O2 -fPIE -pie -march=armv8-a -moutline-atomics -static-libstdc++ \
 		-I$(TURNIP)/include -o $@ $< -L$(TURNIP)/lib -ladrenotools -llinkernsbypass -ldl -llog
 
-# --wrap: scene.cpp, anim.cpp and user32.cpp replace these guest functions.
+# --wrap: scene.cpp, anim.cpp, input.cpp and user32.cpp replace these guest functions.
 $(OUT)/$(BINARY): $(OBJS)
-	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0,--wrap=f_101f1875,--wrap=f_007f1f20,--wrap=f_004484f0
+	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0,--wrap=f_101f1875,--wrap=f_007f1f20,--wrap=f_004484f0,--wrap=f_0041f120,--wrap=f_0044e0d0
 
 $(OUT)/%.o: %.cpp guest.h cores.h dxt.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
 	@mkdir -p $(dir $@)

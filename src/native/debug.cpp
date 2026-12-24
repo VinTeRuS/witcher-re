@@ -157,6 +157,9 @@ void Run(const std::string& line) {
         in >> sub >> std::dec >> a >> b;
         if (sub == "look") fprintf(g_out, "%d\n", int(TouchLook()));
         else if (sub == "aim") fprintf(g_out, "%d\n", TouchAim());
+        else if (sub == "help") g_aim_help = a != 0;
+        else if (sub == "held") fprintf(g_out, "%d\n", int(AimHeld()));
+        else if (sub == "cost") fprintf(g_out, "%llu picks, %llu us\n", (unsigned long long)g_aim_calls, (unsigned long long)(g_aim_ns / 1000));
         else if (sub == "drag") TouchDrag(a, b);
         else if (sub == "point") TouchPoint(a, b);
         else if (sub == "btn") TouchButton(a, b != 0);

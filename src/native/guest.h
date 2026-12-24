@@ -71,6 +71,9 @@ void TouchDrag(int dx, int dy);
 bool TouchMode();  // input.cpp: Android, or WITCHERRE_TOUCH=1 on the desktop
 bool TouchLook();
 int TouchAim();           // 0 nothing, 1 an enemy at the screen centre, 2 an attack now continues the combo
+extern std::atomic<bool> g_aim_help;  // input.cpp: an enemy near the centre counts as being in it
+extern std::atomic<uint64_t> g_aim_calls, g_aim_ns;
+bool AimHeld();
 void TouchButton(int button, bool down);
 void TouchPoint(int x, int y);
 void PumpTouch();

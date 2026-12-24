@@ -347,19 +347,24 @@ void Rotate(const float* q, const float* v, float* out) {
     out[2] = third + (wy - xz) * 2.0f * v0;
 }
 
-// f_005970b0(max, min, centre, turn, plane): the signed distance of the box's furthest corner from the plane.
+// The signed distance of the box's furthest corner from a plane: n its normal in the box's axes, d the centre's distance.
+double Furthest(uint16_t cw, const float* hi, const float* lo, const float* n, float d) {
+    const float x = n[0] > 0 ? hi[0] : lo[0], y = n[1] > 0 ? hi[1] : lo[1], z = n[2] > 0 ? hi[2] : lo[2];
+    auto x87 = [cw](double v) { return X87PrecisionCW(cw, v); };
+    return x87(x87(x87(x87(double(x) * n[0]) + x87(double(y) * n[1])) + x87(double(z) * n[2])) + d);
+}
+
+float CentreDistance(const float* at, const float* plane) {
+    return at[2] * plane[2] + at[1] * plane[1] + at[0] * plane[0] + plane[3];
+}
+
+// f_005970b0(max, min, centre, turn, plane)
 double BoxDistance(uint16_t cw, uint32_t max, uint32_t min, uint32_t centre, uint32_t turn, const float* plane) {
-    const float* at = Ptr<float>(centre);
-    const float d = at[2] * plane[2] + at[1] * plane[1] + at[0] * plane[0] + plane[3];
     const float* t = Ptr<float>(turn);
     const float q[4] = {t[0] * -1.0f, t[1], t[2], t[3]};
     float n[3];
     Rotate(q, plane, n);
-    const float* hi = Ptr<float>(max);
-    const float* lo = Ptr<float>(min);
-    const float x = n[0] > 0 ? hi[0] : lo[0], y = n[1] > 0 ? hi[1] : lo[1], z = n[2] > 0 ? hi[2] : lo[2];
-    auto x87 = [cw](double v) { return X87PrecisionCW(cw, v); };
-    return x87(x87(x87(x87(double(x) * n[0]) + x87(double(y) * n[1])) + x87(double(z) * n[2])) + d);
+    return Furthest(cw, Ptr<float>(max), Ptr<float>(min), n, CentreDistance(Ptr<float>(centre), plane));
 }
 
 // f_007b02c0(node, max, min, centre, turn): the deepest node of the area's tree that holds the whole box.
@@ -367,11 +372,18 @@ uint32_t DeepestNode(Ctx* c) {
     uint32_t node = R32(c->esp + 4);
     const uint32_t max = R32(c->esp + 8), min = R32(c->esp + 12), centre = R32(c->esp + 16), turn = R32(c->esp + 20);
     const double edge = double(*Ptr<float>(0xbc1488));
+    const float* t = Ptr<float>(turn);
+    const float q[4] = {t[0] * -1.0f, t[1], t[2], t[3]};
+    const float *at = Ptr<float>(centre), *hi = Ptr<float>(max), *lo = Ptr<float>(min);
     while (!(R8(node + 0x58) & 3)) {
         const float* p = Ptr<float>(node);
-        const float other[4] = {-0.0f - p[0], -0.0f - p[1], -0.0f - p[2], -0.0f - p[3]};
-        if (BoxDistance(c->fpu_cw, max, min, centre, turn, other) >= edge) node = R32(node + 0x10);
-        else if (BoxDistance(c->fpu_cw, max, min, centre, turn, p) >= edge) node = R32(node + 0x14);
+        float n[3];
+        Rotate(q, p, n);
+        const float d = CentreDistance(at, p);
+        // the plane's other side: every sign flipped, and rounding to nearest gives the same digits
+        const float back[3] = {-n[0], -n[1], -n[2]};
+        if (Furthest(c->fpu_cw, hi, lo, back, -d) >= edge) node = R32(node + 0x10);
+        else if (Furthest(c->fpu_cw, hi, lo, n, d) >= edge) node = R32(node + 0x14);
         else break;
     }
     return node;

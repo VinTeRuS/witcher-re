@@ -12,10 +12,19 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.input.InputManager;
+import android.os.Build;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 
 import org.libsdl.app.SDLActivity;
@@ -34,7 +43,7 @@ import java.util.Map;
  * (W/A/S/D), dragging anywhere else (also from a held button) looks around, a short tap there is a left click (attack,
  * talk, pick up), and buttons do the rest.
  */
-public class TouchControls extends View {
+public class TouchControls extends View implements SensorEventListener {
     static native boolean nativeMouseLook();         // the mouse turns the camera; false: the game shows a cursor
     static native boolean nativePaused();            // the player's own pause (Space), which shows a cursor
     static native void nativeMouse(int button, boolean down);  // 1 left, 2 right, where the cursor is
@@ -45,21 +54,24 @@ public class TouchControls extends View {
     static native float nativeFps();
     static native float nativeFrameMs();
     static native int nativeMemoryMiB();
-    static native void nativeSetFpsLimit(int fps);  // 0 = none; applies at once
+    static native void nativeSetFpsLimit(int fps);  // 0 = none, -1 = the ini's; applies at once
+    static native void nativeAimHelp(boolean on);    // an enemy near the centre counts as being in it
 
     // KEY MAP: the game's default bindings (HKCU\\Software\\CD Projekt RED\\Witcher\\Bindings).
     static final int K_FWD = KeyEvent.KEYCODE_W, K_BACK = KeyEvent.KEYCODE_S, K_LEFT = KeyEvent.KEYCODE_A,
             K_RIGHT = KeyEvent.KEYCODE_D, K_PAUSE = KeyEvent.KEYCODE_ESCAPE,
             K_DODGE = -1,  // not a key: a double tap of the direction Geralt moves in
             K_WHEEL = -2,  // not a key: the wheel of signs and quick slots
+            K_BELT = -3,   // the wheel of the three quick slots
             K_FIGHT = -4;  // the wheel of swords and fighting styles
     static final int MOUSE_L = 1, MOUSE_R = 2;
 
     private static final float LOOK_GAIN = 0.7f;   // finger pixels -> mouse movement
     private static final float MOVE_AREA = 0.40f;  // left part of the screen (fraction of the width)
     private static final long MIN_HOLD_MS = 100;
-    private static final int ACCENT = 0xffd9822b, RIM = 0xffb8863b, INK = 0xff120e0a,
-            TXT = 0xfff3e6d0, MUTED = 0xffa89a86, SLATE = 0xff2a2118, PALE = 0xffe8c583;  // the game's bronze
+    private static final int ACCENT = 0xffd0a050, RIM = 0xffa87838, INK = 0xff0e0a07,
+            TXT = 0xfff0e2c8, MUTED = 0xffa3937b, LEATHER = 0xff1f150d, PALE = 0xffe8c583,  // the game's bronze and leather
+            BLOOD = 0xff9c2015;  // its red: pressed, chosen
 
     // The buttons shown: MAIN always in the game, MORE after the "more" button, EDIT_ONLY never besides the editor.
     private static final int MAIN = 1, MORE = 2;
@@ -102,11 +114,12 @@ public class TouchControls extends View {
     // Right thumb: ATTACK in the corner; sign, the two wheels and dodge on an arc around it. Top (between the HUD's corners): the game menu, the gear, pause, items, map, MORE. MORE
     // opens a second row.
     private final Button[] buttons = {
-        new Button("Attack|Удар|Удар", "sword", 0, MOUSE_L, true, 78, true, 78, 40, MAIN),
+        new Button("Attack|Удар|Удар", "attack", 0, MOUSE_L, true, 78, true, 78, 42, MAIN),
         new Button("Sign|Знак|Знак", "sign", 0, MOUSE_R, true, 178, true, 62, 29, MAIN),
         new Button("Wheel|Знаки|Знаки", "wheel", K_WHEEL, 0, true, 149, true, 149, 27, MAIN),
+        new Button("Belt|Зелья|Зілля", "flask", K_BELT, 0, true, 256, true, 50, 24, MAIN),
         new Button("Dodge|Уворот|Ухил", "dodge", K_DODGE, 0, true, 66, true, 180, 27, MAIN),
-        new Button("Fight|Бой|Бій", "steel", K_FIGHT, 0, true, 238, true, 122, 27, MAIN),
+        new Button("Fight|Меч|Меч", "steel", K_FIGHT, 0, true, 238, true, 122, 27, MAIN),
         new Button("Menu|Меню|Меню", "menu", K_PAUSE, 0, false, 205, false, 46, 20, MAIN),
         new Button("Pause|Пауза|Пауза", "pause", KeyEvent.KEYCODE_SPACE, 0, false, 305, false, 46, 20, MAIN),
         new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 355, false, 46, 20, MAIN),
@@ -122,7 +135,10 @@ public class TouchControls extends View {
 
     // The wheels, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
     private static final String[] SIGNS = {"Aard|Аард|Аард", "Quen|Квен|Квен", "Yrden|Ирден|Ірден", "Igni|Игни|Ігні",
-            "Axii|Аксий|Аксій", "Slot 1|Слот 1|Слот 1", "Slot 2|Слот 2|Слот 2", "Slot 3|Слот 3|Слот 3"};  // keys 1 - 8
+            "Axii|Аксий|Аксій"};  // keys 1 - 5
+    private static final String[] BELT = {"Slot 1|Слот 1|Слот 1", "Slot 2|Слот 2|Слот 2", "Slot 3|Слот 3|Слот 3"};  // keys 6 - 8
+    private static final String[] SIGN_ICONS = {"aard", "quen", "yrden", "igni", "axii"},
+            FIGHT_ICONS = {"steel", "silver", "strong", "fast", "group"};
     private static final String[] FIGHT = {"Steel|Стальной|Сталевий", "Silver|Серебро|Срібло", "Strong|Силовой|Силовий",
             "Fast|Быстрый|Швидкий", "Group|Групповой|Груповий"};
     private static final int[] FIGHT_KEYS = {KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_X,
@@ -160,7 +176,8 @@ public class TouchControls extends View {
 
     private static final String AUTO = "Auto|Авто|Авто", OFF = "Off|Выкл|Вимк", ON = "On|Вкл|Увімк";
     private static final int S_OPACITY = 4, S_SCALE = 5, S_CAM = 6, S_VIBRATE = 7, S_FPS = 8, S_LANG = 9, S_INVERT = 10,
-            S_LABELS = 11, S_DXVK = 12, S_VKDRV = 13;
+            S_LABELS = 11, S_DXVK = 12, S_VKDRV = 13, S_HEAT = 14, S_BATTERY = 15, S_ANISO = 16, S_GYRO = 17, S_STICK = 18,
+            S_COMBO = 19, S_AIMHELP = 20, S_PAD = 21, S_TEXT = 22, S_DOT = 23;
     private final Setting[] settings = {
         new Setting("Resolution|Разрешение|Роздільність", "render_height", new String[] {AUTO, "600p", "720p", "900p", "1080p"},
                 new int[] {-1, 600, 720, 900, 1080}, 0, true, true),
@@ -191,6 +208,21 @@ public class TouchControls extends View {
         new Setting("Vulkan driver|Драйвер Vulkan|Драйвер Vulkan", "vulkan_driver",
                 new String[] {AUTO, "System|Системный|Системний", "Turnip", "Custom|Свой файл|Свій файл"},
                 new int[] {0, 1, 2, 3}, 0, true, true),
+        // the choice is stored by index: new values and settings go to the end
+        new Setting("Overheat guard|Защита от перегрева|Захист від перегріву", "ui_heat", new String[] {OFF, ON}, new int[] {0, 1}, 1, false, false),
+        new Setting("Battery saver|Экономия батареи|Економія батареї", "battery_saver", new String[] {OFF, ON}, new int[] {0, 1}, 0, true, true),
+        new Setting("Anisotropy|Анизотропия|Анізотропія", "max_aniso", new String[] {"As in the game|Как в игре|Як у грі", "8x", "4x", "2x"},
+                new int[] {16, 8, 4, 2}, 0, true, true),
+        new Setting("Gyro camera|Гироскоп|Гіроскоп", "ui_gyro", new String[] {OFF, ON}, new int[] {0, 1}, 0, false, false),
+        new Setting("Stick|Стик|Стік", "ui_stick_fixed", new String[] {"Floating|Плавающий|Плаваючий", "Fixed|На месте|На місці"},
+                new int[] {0, 1}, 0, false, false),
+        new Setting("Combo|Серия ударов|Серія ударів", "ui_combo", new String[] {"By taps|Нажатиями|Дотиками", "Hold Attack|Держать удар|Тримати удар"},
+                new int[] {0, 1}, 1, false, false),
+        new Setting("Aim help|Помощь в прицеле|Допомога прицілу", "ui_aim_help", new String[] {OFF, ON}, new int[] {0, 1}, 1, false, false),
+        new Setting("Hide with a gamepad|Скрывать с геймпадом|Ховати з геймпадом", "ui_pad_hide", new String[] {OFF, ON}, new int[] {0, 1}, 1, false, false),
+        new Setting("Game text|Текст игры|Текст гри", "gui_scale", new String[] {"Normal|Обычный|Звичайний", "Large|Крупный|Великий"},
+                new int[] {100, 140}, 1, true, true),
+        new Setting("Centre dot|Точка в центре|Точка в центрі", "ui_dot", new String[] {OFF, ON}, new int[] {0, 1}, 1, false, false),
     };
     // One line about each setting, in the order above, for the one touched last.
     private static final String[] HINTS = {
@@ -207,24 +239,37 @@ public class TouchControls extends View {
             "Drag down to look up.|Палец вниз - камера вверх.|Палець униз - камера вгору.",
             "Names under the buttons.|Названия под кнопками.|Назви під кнопками.",
             "The layer that draws the game. Change only if the picture breaks: Auto.|Слой, который рисует игру. Менять только при сбоях картинки: Авто.|Шар, що малює гру. Змінюйте лише за збоїв картинки: Авто.",
-            "Graphics driver. Change only if the game does not start or looks wrong.|Графический драйвер. Менять, только если игра не идёт или картинка битая.|Графічний драйвер. Міняйте, лише якщо гра не йде або картинка зіпсована."};
+            "Graphics driver. Change only if the game does not start or looks wrong.|Графический драйвер. Менять, только если игра не идёт или картинка битая.|Графічний драйвер. Міняйте, лише якщо гра не йде або картинка зіпсована.",
+            "On a hot phone the limit drops to 30 until it cools: even, instead of sudden drops.|Горячий телефон держит 30 кадров, пока не остынет: ровно, без обвалов.|Гарячий телефон тримає 30 кадрів, доки не охолоне: рівно, без обвалів.",
+            "Lets the system use slower cores: less heat and battery, fewer frames.|Система берёт ядра помедленнее: меньше нагрев и расход, меньше кадров.|Система бере повільніші ядра: менше нагрівання й витрати, менше кадрів.",
+            "Sharpness of the ground at a distance: lower is faster.|Чёткость земли вдали: меньше - быстрее.|Чіткість землі вдалині: менше - швидше.",
+            "Turning the phone turns the camera, together with dragging.|Поворот телефона вращает камеру, вместе с движением пальца.|Поворот телефона обертає камеру, разом із рухом пальця.",
+            "Floating: under your thumb. Fixed: stays in its place.|Плавающий: появляется под пальцем. На месте: не двигается.|Плаваючий: з'являється під пальцем. На місці: не рухається.",
+            "Hold Attack: the next blow of the combo comes by itself, when the game allows it.|Держите «Удар»: следующий удар серии пойдёт сам, когда игра разрешит.|Тримайте «Удар»: наступний удар серії піде сам, коли гра дозволить.",
+            "An enemy next to the centre dot can be hit: no exact aiming.|Врага рядом с точкой уже можно бить: точно целиться не нужно.|Ворога поруч із точкою вже можна бити: точно цілитися не треба.",
+            "No touch buttons while a gamepad is connected.|Без кнопок на экране, пока подключён геймпад.|Без кнопок на екрані, доки під'єднано геймпад.",
+            "Lines of dialogue and tips.|Реплики в разговорах и подсказки.|Репліки в розмовах і підказки.",
+            "Shows what Attack aims at.|Показывает, куда придётся удар.|Показує, куди піде удар.",
+    };
     // The panel's tabs and the settings (indices above) each shows, in order.
     private static final String[] TAB_NAMES = {"Graphics|Графика|Графіка", "Controls|Управление|Керування",
-            "Interface|Интерфейс|Інтерфейс"};
+            "Interface|Интерфейс|Інтерфейс", "System|Система|Система"};
     private static final int[][] TABS = {
-        {0, 1, 2, 3, S_DXVK, S_VKDRV},
-        {S_CAM, S_INVERT, S_VIBRATE, S_OPACITY, S_SCALE},
-        {S_LANG, S_FPS, S_LABELS},
+        {0, 1, S_HEAT, S_BATTERY, 3, S_ANISO, 2},
+        {S_CAM, S_INVERT, S_GYRO, S_STICK, S_COMBO, S_AIMHELP, S_VIBRATE, S_PAD},
+        {S_LANG, S_TEXT, S_OPACITY, S_SCALE, S_LABELS, S_DOT, S_FPS},
+        {S_DXVK, S_VKDRV},
     };
+    private static final int ROWS = 24;  // = settings.length
     private int panelTab = 0, hint = -1;
     private boolean confirmDefaults;
     private final RectF defaultsRect = new RectF();
-    private final RectF[] rowRects = new RectF[20];
+    private final RectF[] rowRects = new RectF[ROWS];
     private final RectF[] tabRects = new RectF[TABS.length];
     private final SharedPreferences prefs;
     private float unit;  // pixels per layout dp: density times the size setting, capped to what the screen holds
     private float opacity = 1f, scale = 1f, camGain = LOOK_GAIN;
-    private boolean vibrate = true, showFps, invertY, showLabels = true;
+    private boolean vibrate = true, showFps, invertY, showLabels = true, stickFixed, holdCombo, hideWithPad, dot;
     private boolean comboLit, helpOpen;
     private int aim;
     private int helpPointer = -1;
@@ -232,7 +277,7 @@ public class TouchControls extends View {
     private boolean panelOpen, restartNeeded, moreOpen, rightTap;  // rightTap: the next touch is a right click
     private final RectF gearRect = new RectF(), panel = new RectF(), closeRect = new RectF(), restartRect = new RectF(),
             logsRect = new RectF(), supportRect = new RectF(), layoutRect = new RectF();
-    private final RectF[] leftArrows = new RectF[20], rightArrows = new RectF[20];
+    private final RectF[] leftArrows = new RectF[ROWS], rightArrows = new RectF[ROWS];
     private int gearPointer = -1;
 
     // ---- layout editor ----
@@ -256,6 +301,16 @@ public class TouchControls extends View {
         showFps = settings[S_FPS].value() != 0;
         invertY = settings[S_INVERT].value() != 0;
         showLabels = settings[S_LABELS].value() != 0;
+        stickFixed = settings[S_STICK].value() != 0;
+        holdCombo = settings[S_COMBO].value() != 0;
+        hideWithPad = settings[S_PAD].value() != 0;
+        dot = settings[S_DOT].value() != 0;
+        updateGyro();
+        try {
+            nativeAimHelp(settings[S_AIMHELP].value() != 0);
+        } catch (UnsatisfiedLinkError ignored) {
+            // the desktop harness, or the library is not loaded
+        }
         if (getWidth() > 0) onSizeChanged(getWidth(), getHeight(), 0, 0);
     }
 
@@ -270,6 +325,91 @@ public class TouchControls extends View {
 
     private void buzz() {
         if (vibrate) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
+    // ---- gyroscope: the phone's turn rate moves the camera like a drag, with the same speed and Invert Y ----
+    private boolean gyroOn;
+    private long gyroLast;
+    private float gyroRestX, gyroRestY;
+
+    private void updateGyro() {
+        SensorManager sm = (SensorManager) getContext().getSystemService(Context.SENSOR_SERVICE);
+        Sensor gyro = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        boolean want = gyro != null && settings[S_GYRO].value() != 0 && getWindowVisibility() == VISIBLE;
+        if (want == gyroOn) return;
+        gyroOn = want;
+        gyroLast = 0;
+        if (want) sm.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
+        else sm.unregisterListener(this);
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        updateGyro();
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent e) {
+        long last = gyroLast;
+        gyroLast = e.timestamp;
+        if (last == 0 || ui || panelOpen || editing || helpOpen) return;
+        float dt = Math.min((e.timestamp - last) * 1e-9f, 0.1f);
+        // device axes to the landscape screen's: rotation 90 has the device's top on the left, 270 on the right
+        boolean r270 = getDisplay() != null && getDisplay().getRotation() == Surface.ROTATION_270;
+        float aroundRight = r270 ? -e.values[1] : e.values[1], aroundUp = r270 ? e.values[0] : -e.values[0];
+        float g = 800f * camGain * dt;  // pixels a radian, like a fast drag
+        float fx = gyroRestX - aroundUp * g, fy = gyroRestY - aroundRight * g * (invertY ? -1 : 1);
+        int ix = Math.round(fx), iy = Math.round(fy);
+        gyroRestX = fx - ix;
+        gyroRestY = fy - iy;
+        if (ix != 0 || iy != 0) nativeCameraDrag(ix, iy);
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    // ---- gamepads ----
+    /** A real controller: gamepad buttons and joystick axes, external (phones list fingerprint sensors as gamepads). */
+    private boolean padConnected() {
+        InputManager im = (InputManager) getContext().getSystemService(Context.INPUT_SERVICE);
+        if (im == null) return false;
+        for (int id : im.getInputDeviceIds()) {
+            InputDevice d = im.getInputDevice(id);
+            if (d == null || d.isVirtual() || !d.isExternal()) continue;
+            if ((d.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    && d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null) return true;
+        }
+        return false;
+    }
+
+    private boolean pad;  // buttons hidden: a gamepad is connected and the setting is on
+
+    // ---- heat ----
+    private static final int COOL_FPS = 30;
+    private static final long COOL_MS = 30000;
+    private boolean hot;
+    private long hotAt = -COOL_MS, heatNoteUntil;
+
+    /**
+     * Every two seconds. A phone the system already reports as warm soon cuts its fast cores and the GPU, and the frame
+     * rate falls by half: fewer frames before that keep it even. Back to the player's limit after COOL_MS without heat.
+     */
+    private void followHeat() {
+        PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        long now = SystemClock.uptimeMillis();
+        if (pm != null && pm.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_LIGHT) hotAt = now;
+        int limit = settings[1].value();
+        boolean want = settings[S_HEAT].value() != 0 && now - hotAt < COOL_MS && (limit == 0 || limit > COOL_FPS);
+        if (want == hot) return;
+        hot = want;
+        applyFpsLimit();
+        if (hot) heatNoteUntil = now + 5000;
+        invalidate();
+    }
+
+    private void applyFpsLimit() {
+        nativeSetFpsLimit(hot ? COOL_FPS : prefs.contains("s_fps_limit") ? settings[1].value() : -1);
     }
 
     // ---- layout storage ----
@@ -362,14 +502,14 @@ public class TouchControls extends View {
         }
         for (Setting st : settings) st.index = Math.max(0, Math.min(st.values.length - 1, prefs.getInt("s_" + st.key, st.def)));
         if (!prefs.contains("s_fps_limit")) forgetUnchosenFpsLimit();
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < ROWS; i++) {
             leftArrows[i] = new RectF();
             rightArrows[i] = new RectF();
             rowRects[i] = new RectF();
         }
         loadLayout();
         applyUiSettings();
-        text.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        text.setTypeface(Typeface.create("serif", Typeface.BOLD));
         text.setTextAlign(Paint.Align.CENTER);
         setHapticFeedbackEnabled(true);
         postDelayed(new Runnable() {
@@ -413,6 +553,22 @@ public class TouchControls extends View {
                 postDelayed(this, 30);
             }
         }, 30);
+        postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                followHeat();
+                boolean now = hideWithPad && padConnected();
+                if (now != pad) {
+                    if (now) releaseAll();
+                    pad = now;
+                }
+                if (heatNoteUntil != 0 && SystemClock.uptimeMillis() > heatNoteUntil) {
+                    heatNoteUntil = 0;
+                    invalidate();
+                }
+                postDelayed(this, 2000);
+            }
+        }, 2000);
     }
 
     /**
@@ -444,10 +600,19 @@ public class TouchControls extends View {
             now = 0;
         }
         if (now == aim) return;
-        if (now == 2) buzz();
+        if (now == 2) {
+            buzz();
+            if (holdCombo) for (Button b : buttons) if (b.mouse == MOUSE_L && b.pointer >= 0) strikeAgain(b);
+        }
         aim = now;
         comboLit = now == 2;
         invalidate();
+    }
+
+    /** The held Attack let go and pressed anew. */
+    private void strikeAgain(Button b) {
+        nativeMouse(MOUSE_L, false);
+        postDelayed(() -> { if (b.pointer >= 0) nativeMouse(MOUSE_L, true); }, 40);
     }
 
     /**
@@ -457,11 +622,18 @@ public class TouchControls extends View {
     private void drawAim(Canvas c) {
         float x = getWidth() / 2f, y = getHeight() / 2f;
         if (aim == 0) {
+            if (!dot) return;
             fill.setStyle(Paint.Style.FILL);
             fill.setColor(0x90000000);
             c.drawCircle(x, y, 3.5f * density, fill);
             fill.setColor(0xe0ffffff);
             c.drawCircle(x, y, 2 * density, fill);
+        } else if (aim == 1) {  // Attack will hit: red corners
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(2 * density);
+            edge.setColor(0xffd8402c);
+            ir.set(x - 13 * density, y - 13 * density, x + 13 * density, y + 13 * density);
+            brackets(c, ir, 7 * density, edge);
         } else if (aim == 2) {
             edge.setStyle(Paint.Style.STROKE);
             edge.setStrokeWidth(3 * density);
@@ -541,11 +713,11 @@ public class TouchControls extends View {
     }
 
     private static boolean isWheel(Button b) {
-        return b.key == K_WHEEL || b.key == K_FIGHT;
+        return b.key == K_WHEEL || b.key == K_FIGHT || b.key == K_BELT;
     }
 
     private boolean visible(Button b) {
-        return (b.ctx & MAIN) != 0 || moreOpen;
+        return editing || !(pad && b.bottom) && ((b.ctx & MAIN) != 0 || moreOpen);
     }
 
     private void press(Button b, int pointer) {
@@ -558,7 +730,7 @@ public class TouchControls extends View {
             return;
         }
         if (isWheel(b)) {
-            wheel = b.key == K_FIGHT ? FIGHT : SIGNS;
+            wheel = b.key == K_FIGHT ? FIGHT : b.key == K_BELT ? BELT : SIGNS;
             wheelOpen = true;
             wheelMoved = false;
             wheelPointer = pointer;
@@ -615,7 +787,7 @@ public class TouchControls extends View {
         wheelPointer = wheelPick = -1;
         if (pick < 0) return;
         buzz();
-        tapKey(wheel == FIGHT ? FIGHT_KEYS[pick] : KeyEvent.KEYCODE_1 + pick);
+        tapKey(wheel == FIGHT ? FIGHT_KEYS[pick] : (wheel == BELT ? KeyEvent.KEYCODE_6 : KeyEvent.KEYCODE_1) + pick);
     }
 
     private void startLook(int pointer, float x, float y) {
@@ -630,9 +802,11 @@ public class TouchControls extends View {
     private void updateStick(float x, float y) {
         float dx = x - stickX, dy = y - stickY;
         float len = (float) Math.sqrt(dx * dx + dy * dy);
-        if (len > stickR) {  // the base follows the thumb, so turning back answers at once
-            stickX += dx * (1 - stickR / len);
-            stickY += dy * (1 - stickR / len);
+        if (len > stickR) {
+            if (!stickFixed) {  // the base follows the thumb, so turning back answers at once
+                stickX += dx * (1 - stickR / len);
+                stickY += dy * (1 - stickR / len);
+            }
             dx *= stickR / len;
             dy *= stickR / len;
             len = stickR;
@@ -898,11 +1072,14 @@ public class TouchControls extends View {
                     }
                     // The thumb that attacks or casts also turns the camera.
                     if (hit.right && !isWheel(hit) && lookPointer < 0) startLook(id, x, y);
-                } else if (x < getWidth() * MOVE_AREA && y > getHeight() * 0.25f) {
+                } else if (!pad && (stickFixed ? Math.hypot(x - stickHomeX, y - stickHomeY) < stickR * 1.5f
+                        : x < getWidth() * MOVE_AREA && y > getHeight() * 0.25f)) {
                     if (stickPointer < 0) {
                         stickPointer = id;
-                        stickX = x;  // the stick centres where the thumb lands
-                        stickY = y;
+                        if (!stickFixed) {  // the stick centres where the thumb lands
+                            stickX = x;
+                            stickY = y;
+                        }
                         updateStick(x, y);
                     }
                 } else if (lookPointer < 0) {
@@ -955,8 +1132,13 @@ public class TouchControls extends View {
                 } else if (id == lookPointer) {
                     lookPointer = -1;
                     if (!lookMoved && SystemClock.uptimeMillis() - lookDownAt < TAP_MS) {
-                        nativeMouse(MOUSE_L, true);  // the native side holds it long enough for the game to see
-                        nativeMouse(MOUSE_L, false);
+                        float hud = getHeight() * 0.2f;  // the game's HUD corners: medallion, minimap
+                        if (y < hud && x < hud) tapKey(KeyEvent.KEYCODE_H);
+                        else if (y < hud && x > getWidth() - hud * 1.2f) tapKey(KeyEvent.KEYCODE_M);
+                        else {
+                            nativeMouse(MOUSE_L, true);  // the native side holds it long enough for the game to see
+                            nativeMouse(MOUSE_L, false);
+                        }
                     }
                 }
                 invalidate();
@@ -1034,7 +1216,8 @@ public class TouchControls extends View {
     private void changed(int i) {
         Setting s = settings[i];
         if (s.key.equals("fps_limit")) {
-            nativeSetFpsLimit(s.value());
+            hot = false;  // followHeat sets it again
+            applyFpsLimit();
             if (getContext() instanceof GameActivity) ((GameActivity) getContext()).pickRefreshRate();
         } else if (s.restart) restartNeeded = true;
         if (s.engine) writeEngineSettings();
@@ -1095,7 +1278,8 @@ public class TouchControls extends View {
             }
             for (Setting s : settings) {
                 if (!s.engine || s.value() < 0) continue;
-                String v = s.key.equals("vulkan_driver") ? new String[] {"auto", "system", "turnip", "auto"}[s.value()] : "" + s.value();
+                String v = s.key.equals("vulkan_driver") ? new String[] {"auto", "system", "turnip", "auto"}[s.value()]
+                        : s.key.equals("gui_scale") ? "" + s.value() / 100f : "" + s.value();
                 out.append(s.key).append(" = ").append(v).append('\n');
             }
             try (FileWriter w = new FileWriter(ini)) {
@@ -1129,21 +1313,74 @@ public class TouchControls extends View {
         c.drawLine(r.right, r.bottom, r.right, r.bottom - len, p);
     }
 
-    /** The HUD disc: translucent dark, bronze rim with a soft glow, faint inner bevel. */
+    /** A small bronze lozenge, the game's rivet. */
+    private void stud(Canvas c, float x, float y, float s, int color) {
+        ip.reset();
+        ip.moveTo(x, y - s);
+        ip.lineTo(x + s, y);
+        ip.lineTo(x, y + s);
+        ip.lineTo(x - s, y);
+        ip.close();
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(color);
+        c.drawPath(ip, fill);
+    }
+
+    /** A medallion: dark leather in a worn bronze ring with four rivets; red when pressed. */
     private void disc(Canvas c, float x, float y, float r, boolean down) {
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(alpha(down ? 0xb0d9822b : 0x99000000 | (SLATE & 0xffffff), 1f));
+        fill.setColor(alpha(down ? 0xd0000000 | (BLOOD & 0xffffff) : 0xa8000000 | (INK & 0xffffff), 1f));
         c.drawCircle(x, y, r, fill);
+        fill.setColor(alpha(down ? 0x60ff6a30 : 0x404a321c, 1f));
+        c.drawCircle(x, y, r * 0.72f, fill);
+        float band = Math.max(2.2f * density, r * 0.11f);
         edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(3.2f * density);
-        edge.setColor(alpha(0x33e0a050, 1f));
-        c.drawCircle(x, y, r + 0.8f * density, edge);
-        edge.setStrokeWidth(1.6f * density);
-        edge.setColor(alpha(down ? PALE : RIM, 1f));
+        edge.setStrokeWidth(band + 2 * density);
+        edge.setColor(alpha(0xc0080503, 1f));
         c.drawCircle(x, y, r, edge);
-        edge.setStrokeWidth(0.8f * density);
-        edge.setColor(alpha(0x40e0a050, 1f));
-        c.drawCircle(x, y, r * 0.84f, edge);
+        edge.setStrokeWidth(band);
+        edge.setColor(alpha(down ? ACCENT : 0xff6f4c22, 1f));
+        c.drawCircle(x, y, r, edge);
+        edge.setStrokeWidth(0.9f * density);
+        edge.setColor(alpha(PALE, down ? 1f : 0.75f));
+        c.drawCircle(x, y, r + band * 0.32f, edge);
+        if (r < 19 * density) return;
+        for (int i = 0; i < 4; i++) {
+            float dx = i % 2 == 0 ? 0 : i - 2, dy = i % 2 == 0 ? i - 1 : 0;
+            stud(c, x + dx * r, y + dy * r, band * 1.15f, alpha(INK, 1f));
+            stud(c, x + dx * r, y + dy * r, band * 0.8f, alpha(PALE, 1f));
+        }
+    }
+
+    /** The wolf's head of the medallion, +-s around (x, y). */
+    private void wolf(Canvas c, float x, float y, float s, int color, int eyes) {
+        float[] q = {-0.78f, -1, -0.38f, -0.5f, 0, -0.62f, 0.38f, -0.5f, 0.78f, -1, 0.8f, -0.2f, 1, 0.2f, 0.62f, 0.28f,
+                0.55f, 0.55f, 0.3f, 0.5f, 0.24f, 0.95f, 0, 1.08f, -0.24f, 0.95f, -0.3f, 0.5f, -0.55f, 0.55f, -0.62f, 0.28f, -1, 0.2f, -0.8f, -0.2f};
+        ip.reset();
+        for (int i = 0; i < q.length; i += 2) {
+            if (i == 0) ip.moveTo(x + q[0] * s, y + q[1] * s);
+            else ip.lineTo(x + q[i] * s, y + q[i + 1] * s);
+        }
+        ip.close();
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(color);
+        c.drawPath(ip, fill);
+        for (int k = -1; k <= 1; k += 2) {  // slanted eyes
+            ip.reset();
+            ip.moveTo(x + k * 0.16f * s, y + 0.1f * s);
+            ip.lineTo(x + k * 0.6f * s, y - 0.2f * s);
+            ip.lineTo(x + k * 0.46f * s, y + 0.12f * s);
+            ip.close();
+            fill.setColor(eyes);
+            c.drawPath(ip, fill);
+        }
+        ip.reset();  // nose
+        ip.moveTo(x - 0.14f * s, y + 0.72f * s);
+        ip.lineTo(x + 0.14f * s, y + 0.72f * s);
+        ip.lineTo(x, y + 0.9f * s);
+        ip.close();
+        fill.setColor(INK);
+        c.drawPath(ip, fill);
     }
 
     private void drawButton(Canvas c, Button b) {
@@ -1151,8 +1388,10 @@ public class TouchControls extends View {
         float x = b.cx, y = b.cy;
         if (comboLit && b.mouse == MOUSE_L) {  // full strength whatever the opacity setting
             fill.setStyle(Paint.Style.FILL);
-            fill.setColor(0xe0f08a20);
+            fill.setColor(0xf0b8281a);
             c.drawCircle(x, y, b.r * 1.2f, fill);
+            fill.setColor(0x90ff8a30);
+            c.drawCircle(x, y, b.r * 0.9f, fill);
             edge.setStyle(Paint.Style.STROKE);
             edge.setStrokeWidth(5 * density);
             edge.setColor(0xfffff0c0);
@@ -1169,7 +1408,7 @@ public class TouchControls extends View {
             if (w > room) text.setTextSize(text.getTextSize() * room / w);
             c.drawText(s, x, y + text.getTextSize() * 0.35f, text);
         } else {
-            drawIcon(c, b.icon, x, y, b.r * 0.46f, down ? 0xffffffff : TXT);
+            drawIcon(c, b.icon, x, y, b.r * (b.icon.equals("attack") ? 0.6f : 0.46f), down ? 0xffffffff : TXT);
             if (showLabels) {  // the button's name under it
                 text.setTextSize(Math.max(8 * density, b.r * 0.34f));
                 text.setColor(alpha(PALE, 0.95f));
@@ -1215,26 +1454,52 @@ public class TouchControls extends View {
             case "menu":
                 for (int i = -1; i <= 1; i++) c.drawLine(x - s * 0.75f, y + i * s * 0.55f, x + s * 0.75f, y + i * s * 0.55f, p);
                 break;
-            case "sword": case "steel": case "silver": case "strong": case "fast": {
-                // blade up right, guard, grip; silver is hollow, a strong blow has a heavy blade, a fast one speed lines
-                float bw = icon.equals("strong") ? 0.42f : 0.26f;
-                p.setStrokeWidth(s * bw);
-                c.drawLine(x - s * 0.35f, y + s * 0.35f, x + s * 0.85f, y - s * 0.85f, p);
-                if (icon.equals("silver")) {
-                    p.setStrokeWidth(s * 0.1f);
-                    p.setColor(alpha(INK, 1f));
-                    c.drawLine(x - s * 0.3f, y + s * 0.3f, x + s * 0.8f, y - s * 0.8f, p);
-                    p.setColor(alpha(color, 1f));
-                }
-                p.setStrokeWidth(Math.max(1.5f * density, s * 0.16f));
-                c.drawLine(x - s * 0.75f, y, x, y + s * 0.75f, p);
-                c.drawLine(x - s * 0.4f, y + s * 0.4f, x - s * 0.9f, y + s * 0.9f, p);
-                if (icon.equals("fast")) {
-                    c.drawLine(x - s * 0.9f, y - s * 0.75f, x - s * 0.1f, y - s * 0.75f, p);
-                    c.drawLine(x - s * 0.95f, y - s * 0.4f, x - s * 0.4f, y - s * 0.4f, p);
+            case "attack":  // crossed: steel and silver
+                blade(c, x, y, s, 1, color, false);
+                blade(c, x, y, s, -1, color, true);
+                break;
+            case "steel": case "silver": case "strong": case "fast":
+                blade(c, x, y, icon.equals("strong") ? s * 1.15f : s, 1, color, icon.equals("silver"));
+                p.setColor(alpha(color, 1f));
+                p.setStrokeWidth(Math.max(1.5f * density, s * 0.14f));
+                if (icon.equals("strong")) {  // one heavy cut
+                    ir.set(x - s * 1.1f, y - s * 1.1f, x + s * 1.1f, y + s * 1.1f);
+                    c.drawArc(ir, 10, 70, false, p);
+                } else if (icon.equals("fast")) {
+                    c.drawLine(x - s, y - s * 0.75f, x - s * 0.15f, y - s * 0.75f, p);
+                    c.drawLine(x - s * 1.05f, y - s * 0.35f, x - s * 0.45f, y - s * 0.35f, p);
                 }
                 break;
+            case "igni":  // the signs: triangles, as on the game's icons only in spirit
+            case "aard": {
+                float k = icon.equals("igni") ? 1 : -1;
+                triangle(x, y, s, k);
+                c.drawPath(ip, p);
+                if (k < 0) c.drawLine(x - s * 0.52f, y + s * 0.1f, x + s * 0.52f, y + s * 0.1f, p);
+                break;
             }
+            case "yrden":
+                ip.moveTo(x - s * 0.8f, y - s * 0.8f);
+                ip.lineTo(x + s * 0.8f, y - s * 0.8f);
+                ip.lineTo(x - s * 0.8f, y + s * 0.8f);
+                ip.lineTo(x + s * 0.8f, y + s * 0.8f);
+                ip.close();
+                c.drawPath(ip, p);
+                break;
+            case "quen":
+                triangle(x, y, s, -1);
+                c.drawPath(ip, p);
+                c.drawCircle(x, y - s * 0.25f, s * 0.2f, fill);
+                break;
+            case "axii":
+                ip.moveTo(x, y - s);
+                ip.lineTo(x + s * 0.75f, y);
+                ip.lineTo(x, y + s);
+                ip.lineTo(x - s * 0.75f, y);
+                ip.close();
+                c.drawPath(ip, p);
+                c.drawLine(x - s * 0.75f, y, x + s * 0.75f, y, p);
+                break;
             case "group":  // a blow all around
                 ir.set(x - s * 0.8f, y - s * 0.8f, x + s * 0.8f, y + s * 0.8f);
                 for (int i = 0; i < 3; i++) c.drawArc(ir, i * 120 - 80, 80, false, p);
@@ -1302,49 +1567,152 @@ public class TouchControls extends View {
     }
 
 
+    private void triangle(float x, float y, float s, float up) {
+        ip.reset();
+        ip.moveTo(x, y - s * 0.9f * up);
+        ip.lineTo(x + s * 0.95f, y + s * 0.7f * up);
+        ip.lineTo(x - s * 0.95f, y + s * 0.7f * up);
+        ip.close();
+    }
+
+    /** A sword, point up right (dir 1) or up left; the silver one has a dark fuller with runes. */
+    private void blade(Canvas c, float x, float y, float s, int dir, int color, boolean silver) {
+        float[] q = {1, -1, 0.94f, -0.74f, -0.26f, 0.46f, -0.46f, 0.26f, 0.74f, -0.94f};
+        ip.reset();
+        for (int i = 0; i < q.length; i += 2) {
+            if (i == 0) ip.moveTo(x + q[0] * s * dir, y + q[1] * s);
+            else ip.lineTo(x + q[i] * s * dir, y + q[i + 1] * s);
+        }
+        ip.close();
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(alpha(color, 1f));
+        c.drawPath(ip, fill);
+        edge.setStrokeWidth(s * 0.08f);
+        edge.setColor(alpha(INK, 0.9f));
+        if (silver) for (int i = 0; i < 4; i++) {
+            float o = -0.05f + i * 0.2f;
+            c.drawLine(x + (o - 0.05f) * s * dir, y - (o + 0.05f) * s, x + (o + 0.07f) * s * dir, y - (o - 0.07f) * s, edge);
+        } else c.drawLine(x - 0.2f * s * dir, y + 0.2f * s, x + 0.6f * s * dir, y - 0.6f * s, edge);
+        edge.setColor(alpha(ACCENT, 1f));
+        edge.setStrokeWidth(s * 0.19f);
+        c.drawLine(x - 0.68f * s * dir, y + 0.04f * s, x - 0.04f * s * dir, y + 0.68f * s, edge);
+        edge.setStrokeWidth(s * 0.15f);
+        c.drawLine(x - 0.4f * s * dir, y + 0.4f * s, x - 0.82f * s * dir, y + 0.82f * s, edge);
+        fill.setColor(alpha(ACCENT, 1f));
+        c.drawCircle(x - 0.86f * s * dir, y + 0.86f * s, s * 0.14f, fill);
+    }
+
     private void drawWheel(Canvas c) {
         float u = unit;
         for (int i = 0; i < wheel.length; i++) {
             double t = Math.toRadians(360.0 * i / wheel.length);
             float x = wheelX + (float) Math.sin(t) * WHEEL_R * u, y = wheelY - (float) Math.cos(t) * WHEEL_R * u;
             disc(c, x, y, WHEEL_ITEM * u, i == wheelPick);
-            text.setTextSize((wheel == FIGHT ? 9 : 11.5f) * u);
-            text.setColor(alpha(i == wheelPick ? 0xffffffff : TXT, 1f));
-            c.drawText(loc(wheel[i]), x, y + text.getTextSize() * 0.35f, text);
+            int ink = i == wheelPick ? 0xffffffff : TXT;
+            drawIcon(c, wheel == BELT ? "flask" : (wheel == FIGHT ? FIGHT_ICONS : SIGN_ICONS)[i], x, y, 11 * u, ink);
+            text.setTextSize(9.5f * u);
+            text.setColor(alpha(ink, 1f));
+            text.setShadowLayer(2 * density, 0, 0, 0xff0a0705);
+            c.drawText(loc(wheel[i]), x, y + (WHEEL_ITEM + 11) * u, text);
+            text.clearShadowLayer();
         }
     }
 
     private void drawStick(Canvas c) {
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(alpha(0x662a2118, 1f));
+        fill.setColor(alpha(0x59000000 | (INK & 0xffffff), 1f));
         c.drawCircle(stickX, stickY, stickR, fill);
         edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(1.6f * density);
-        edge.setColor(alpha(RIM, stickPointer >= 0 ? 0.95f : 0.7f));
+        edge.setStrokeWidth(4 * density);
+        edge.setColor(alpha(0xff6f4c22, stickPointer >= 0 ? 0.95f : 0.7f));
         c.drawCircle(stickX, stickY, stickR, edge);
-        for (int i = 0; i < 12; i++) {  // tick marks every 30 degrees, longer on the four directions
-            double an = Math.PI / 6 * i;
-            float in = stickR * (i % 3 == 0 ? 0.80f : 0.88f);
-            c.drawLine(stickX + (float) Math.cos(an) * in, stickY + (float) Math.sin(an) * in,
-                    stickX + (float) Math.cos(an) * stickR, stickY + (float) Math.sin(an) * stickR, edge);
+        edge.setStrokeWidth(0.9f * density);
+        edge.setColor(alpha(PALE, 0.7f));
+        c.drawCircle(stickX, stickY, stickR + 1.4f * density, edge);
+        for (int i = 0; i < 4; i++) {  // a rivet for each direction, red while Geralt walks there
+            float dx = i == 1 ? -1 : i == 3 ? 1 : 0, dy = i == 0 ? -1 : i == 2 ? 1 : 0;
+            stud(c, stickX + dx * stickR, stickY + dy * stickR, 7 * density, alpha(INK, 1f));
+            stud(c, stickX + dx * stickR, stickY + dy * stickR, 5 * density, alpha(dirDown[i] ? 0xffe0442c : PALE, 1f));
         }
-        fill.setColor(alpha(stickPointer >= 0 ? 0x90d9822b : 0x806b4a20, 1f));
-        c.drawCircle(knobX, knobY, stickR * 0.4f, fill);
-        edge.setColor(alpha(PALE, 1f));
-        c.drawCircle(knobX, knobY, stickR * 0.4f, edge);
+        float k = stickR * 0.42f;
+        disc(c, knobX, knobY, k, stickPointer >= 0);
+        wolf(c, knobX, knobY, k * 0.52f, alpha(TXT, 0.9f), alpha(BLOOD, 1f));
+    }
+
+    /** A plate with cut corners, `cut` pixels, as a path in ip. */
+    private void plate(RectF r, float cut) {
+        ip.reset();
+        ip.moveTo(r.left + cut, r.top);
+        ip.lineTo(r.right - cut, r.top);
+        ip.lineTo(r.right, r.top + cut);
+        ip.lineTo(r.right, r.bottom - cut);
+        ip.lineTo(r.right - cut, r.bottom);
+        ip.lineTo(r.left + cut, r.bottom);
+        ip.lineTo(r.left, r.bottom - cut);
+        ip.lineTo(r.left, r.top + cut);
+        ip.close();
     }
 
     private void drawPill(Canvas c, RectF r, String label, boolean hot) {
+        plate(r, 9 * density);
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(hot ? 0xffd9822b : 0xff2a2118);
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill);
+        fill.setColor(hot ? BLOOD : LEATHER);
+        c.drawPath(ip, fill);
         edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(1.5f * density);
-        edge.setColor(hot ? 0xffe8c583 : 0xb3d9822b);
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, edge);
+        edge.setStrokeWidth(1.6f * density);
+        edge.setColor(hot ? PALE : RIM);
+        c.drawPath(ip, edge);
+        stud(c, r.left, r.centerY(), 4 * density, PALE);
+        stud(c, r.right, r.centerY(), 4 * density, PALE);
         text.setTextSize(12 * density);
-        text.setColor(0xffffffff);
-        drawFit(c, label, r.centerX(), r.centerY() + 4 * density, r.width() - 12 * density);
+        text.setColor(hot ? 0xffffffff : TXT);
+        drawFit(c, label, r.centerX(), r.centerY() + 4 * density, r.width() - 18 * density);
+    }
+
+    /** The settings' and the help page's sheet: leather in a double bronze frame, the wolf above the title. */
+    private void drawSheet(Canvas c, RectF r, String title) {
+        c.drawColor(0xa8000000);
+        plate(r, 16 * density);
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(0xf5140d08);
+        c.drawPath(ip, fill);
+        edge.setStyle(Paint.Style.STROKE);
+        edge.setStrokeWidth(3 * density);
+        edge.setColor(0xff6f4c22);
+        c.drawPath(ip, edge);
+        ir.set(r.left + 5 * density, r.top + 5 * density, r.right - 5 * density, r.bottom - 5 * density);
+        plate(ir, 14 * density);
+        edge.setStrokeWidth(0.8f * density);
+        edge.setColor(0x99d0a050);
+        c.drawPath(ip, edge);
+        for (int i = 0; i < 4; i++) stud(c, i % 2 == 0 ? r.left + 9 * density : r.right - 9 * density,
+                i < 2 ? r.top + 9 * density : r.bottom - 9 * density, 5 * density, ACCENT);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTextSize(21 * density);
+        text.setColor(ACCENT);
+        float y = r.top + 33 * density, half = text.measureText(title) / 2;
+        c.drawText(title, r.centerX(), y, text);
+        for (int k = -1; k <= 1; k += 2) {
+            wolf(c, r.centerX() + k * (half + 24 * density), y - 8 * density, 10 * density, ACCENT, BLOOD);
+            edge.setStrokeWidth(density);
+            edge.setColor(RIM);
+            c.drawLine(r.centerX() + k * (half + 42 * density), y - 8 * density, r.centerX() + k * (half + 96 * density), y - 8 * density, edge);
+            stud(c, r.centerX() + k * (half + 98 * density), y - 8 * density, 3 * density, RIM);
+        }
+    }
+
+    /** A pointed arrow of a setting's row, dir -1 left, 1 right. */
+    private void arrow(Canvas c, float x, float y, int dir) {
+        float s = 6 * density;
+        ip.reset();
+        ip.moveTo(x + dir * s, y);
+        ip.lineTo(x - dir * s * 0.7f, y - s);
+        ip.lineTo(x - dir * s * 0.2f, y);
+        ip.lineTo(x - dir * s * 0.7f, y + s);
+        ip.close();
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(ACCENT);
+        c.drawPath(ip, fill);
     }
 
     private void drawGear(Canvas c) {
@@ -1393,31 +1761,14 @@ public class TouchControls extends View {
     }
 
     private void drawPanel(Canvas c) {
-        c.drawColor(0x99000000);
-        fill.setStyle(Paint.Style.FILL);
-        fill.setColor(0xf017110b);
-        c.drawRoundRect(panel, 14 * density, 14 * density, fill);
-        edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(2 * density);
-        edge.setColor(ACCENT);
-        c.drawRoundRect(panel, 14 * density, 14 * density, edge);
-        edge.setStrokeWidth(2 * density);
-        edge.setColor(0xffe8c583);
-        brackets(c, panel, 22 * density, edge);
+        drawSheet(c, panel, Lang.tr("SETTINGS", "НАСТРОЙКИ", "НАЛАШТУВАННЯ"));
         float pad = 22 * density;
-        text.setTextSize(20 * density);
-        text.setColor(ACCENT);
-        c.drawText(Lang.tr("SETTINGS", "НАСТРОЙКИ", "НАЛАШТУВАННЯ"), panel.centerX(), panel.top + 30 * density, text);
-        text.setTextSize(10 * density);
-        text.setColor(MUTED);
-        c.drawText(version(), panel.centerX(), panel.top + 45 * density, text);
-        text.setTextSize(20 * density);
         text.setTextSize(10 * density);
         text.setColor(MUTED);
         text.setTextAlign(Paint.Align.LEFT);
         c.drawText(SetupActivity.CREDIT, panel.left + pad, panel.top + 34 * density, text);
         text.setTextAlign(Paint.Align.RIGHT);
-        text.setColor(0xffe0a050);
+        text.setColor(ACCENT);
         c.drawText(SetupActivity.CREDIT_URL, panel.right - pad, panel.top + 34 * density, text);
         supportRect.set(panel.right - pad - text.measureText(SetupActivity.CREDIT_URL) - 8 * density, panel.top + 14 * density,
                 panel.right - pad + 8 * density, panel.top + 44 * density);
@@ -1432,9 +1783,10 @@ public class TouchControls extends View {
             boolean on = t == panelTab;
             text.setColor(on ? 0xffffffff : MUTED);
             c.drawText(loc(TAB_NAMES[t]), r.centerX(), r.centerY() + 5 * density, text);
-            edge.setStrokeWidth((on ? 2.5f : 0.6f) * density);
-            edge.setColor(on ? ACCENT : 0x40ffffff);
+            edge.setStrokeWidth((on ? 2.5f : 0.8f) * density);
+            edge.setColor(on ? 0xffc0301f : 0x66a87838);
             c.drawLine(r.left + 4 * density, r.bottom, r.right - 4 * density, r.bottom, edge);
+            if (on) stud(c, r.centerX(), r.bottom, 5 * density, PALE);
         }
         // the tab's settings in two columns
         int[] shown = TABS[panelTab];
@@ -1453,28 +1805,30 @@ public class TouchControls extends View {
             float y = top + rowH * (k % rows) + rowH / 2;
             rowRects[i].set(colLeft, y - rowH / 2, colRight, y + rowH / 2);
             text.setTextAlign(Paint.Align.LEFT);
-            text.setColor(0xffe0e0e0);
+            text.setColor(i == hint ? PALE : TXT);
             String label = loc(s.label) + (s.restart ? " *" : "");
             drawFit(c, label, colLeft, y + 5 * density, colW - 128 * density);  // up to the "<"
             float vx = colRight - 62 * density;
             leftArrows[i].set(vx - 76 * density, y - rowH / 2, vx - 32 * density, y + rowH / 2);
             rightArrows[i].set(vx + 32 * density, y - rowH / 2, vx + 76 * density, y + rowH / 2);
             text.setTextAlign(Paint.Align.CENTER);
-            text.setColor(ACCENT);
-            c.drawText("<", leftArrows[i].centerX(), y + 5 * density, text);
-            c.drawText(">", rightArrows[i].centerX(), y + 5 * density, text);
-            text.setColor(0xffffffff);
+            arrow(c, leftArrows[i].centerX(), y, -1);
+            arrow(c, rightArrows[i].centerX(), y, 1);
+            text.setColor(s.index == s.def ? TXT : 0xffffc060);  // changed by the player
             String shownValue = loc(s.names[s.index]);
             drawFit(c, shownValue, vx, y + 5 * density, 60 * density);  // between the arrows
             edge.setStrokeWidth(0.6f * density);
-            edge.setColor(0x40ffffff);
+            edge.setColor(0x55a87838);
             c.drawLine(colLeft, y + rowH / 2, colRight, y + rowH / 2, edge);
         }
         text.setTextAlign(Paint.Align.CENTER);
         helpRect.setEmpty();
-        if (TABS[panelTab][0] == S_CAM) {  // Controls: the free cell at the end of the second column
-            float cx = panel.right - pad - colW / 2, cy = top + rowH * (rows - 0.5f);
-            helpRect.set(cx - 90 * density, cy - 17 * density, cx + 90 * density, cy + 17 * density);
+        if (TABS[panelTab][0] == S_DXVK) {  // System: below its few rows
+            float cx = panel.centerX(), cy = top + rowH * rows + 4 * density;
+            text.setTextSize(12 * density);
+            text.setColor(MUTED);
+            c.drawText(version() + "   \u2022   " + Build.MODEL + "   \u2022   Android " + Build.VERSION.RELEASE, cx, cy + 58 * density, text);
+            helpRect.set(cx - 100 * density, cy, cx + 100 * density, cy + 40 * density);
             drawPill(c, helpRect, Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"), false);
         }
         float by = panel.bottom - 30 * density, gap = 8 * density, ph = 22 * density;
@@ -1506,27 +1860,30 @@ public class TouchControls extends View {
     }
 
     private static final String[] HELP = {  // the words of the button and wheel labels
-            "Draw a sword in the Fight wheel: Steel for people, Silver for monsters."
-                    + "|Меч - в колесе «Бой»: Стальной против людей, Серебро против чудовищ."
-                    + "|Меч - у колесі «Бій»: Сталевий проти людей, Срібло проти чудовиськ.",
-            "Turn the camera: put the centre dot on the enemy (his name shows), tap Attack once."
-                    + "|Наведите точку в центре на врага (появится его имя) и нажмите «Удар» один раз."
-                    + "|Наведіть точку в центрі на ворога (з'явиться його ім'я) та натисніть «Удар» один раз.",
-            "When Attack lights up (not on Hard), tap again: the combo goes on. Tapping early breaks it."
-                    + "|Когда «Удар» загорится (не на высокой сложности), нажмите снова: серия продолжится. Раньше - сорвётся."
-                    + "|Коли «Удар» засвітиться (не на високій складності), натисніть знову: серія триватиме. Раніше - зірветься.",
-            "Styles: Strong - armoured, slow foes; Fast - quick ones; Group - several at once."
-                    + "|Стили: Силовой - бронированные и медленные, Быстрый - шустрые, Групповой - несколько."
-                    + "|Стилі: Силовий - броньовані й повільні, Швидкий - прудкі, Груповий - кілька.",
-            "Dodge: tap Dodge; the stick sets the direction."
-                    + "|Уворот: кнопка «Уворот», направление задаёт стик."
-                    + "|Ухил: кнопка «Ухил», напрямок задає стік.",
-            "Sign: choose it in the Wheel, then tap Sign."
-                    + "|Знак: выберите в колесе «Знаки», затем нажмите «Знак»."
-                    + "|Знак: виберіть у колесі «Знаки», потім натисніть «Знак».",
-            "Pause stops time: think and give orders."
-                    + "|«Пауза» останавливает время: обдумайте и отдайте приказы."
-                    + "|«Пауза» зупиняє час: обдумайте й віддайте накази."};
+            "Sword: draw it in the Sword wheel. Steel for people, Silver for monsters."
+                    + "|Меч: достаньте в колесе «Меч». Стальной - против людей, Серебро - против чудовищ."
+                    + "|Меч: дістаньте в колесі «Меч». Сталевий - проти людей, Срібло - проти чудовиськ.",
+            "Attack: turn the camera to the enemy. Red corners in the centre: the blow will reach him."
+                    + "|Удар: поверните камеру к врагу. Красные уголки в центре - удар попадёт."
+                    + "|Удар: поверніть камеру до ворога. Червоні кутики в центрі - удар влучить.",
+            "Combo: hold Attack, the next blow comes by itself. By taps: tap when Attack lights up."
+                    + "|Серия: держите «Удар», следующий удар пойдёт сам. Нажатиями - когда «Удар» загорится."
+                    + "|Серія: тримайте «Удар», наступний удар піде сам. Дотиками - коли «Удар» засвітиться.",
+            "On Hard the game gives no cue: tap Attack in rhythm, at the end of each blow."
+                    + "|На высокой сложности подсказки нет: нажимайте «Удар» в ритм, в конце каждого взмаха."
+                    + "|На високій складності підказки немає: тисніть «Удар» у ритм, наприкінці кожного змаху.",
+            "Styles, in the Sword wheel: Strong - armoured, Fast - quick, Group - several at once."
+                    + "|Стили, в колесе «Меч»: Силовой - бронированные, Быстрый - шустрые, Групповой - толпа."
+                    + "|Стилі, у колесі «Меч»: Силовий - броньовані, Швидкий - прудкі, Груповий - юрба.",
+            "Sign: choose it in the Signs wheel, then tap Sign. Potions: the belt's three slots."
+                    + "|Знак: выберите в колесе «Знаки», затем «Знак». «Зелья» - три слота пояса."
+                    + "|Знак: виберіть у колесі «Знаки», потім «Знак». «Зілля» - три слоти пояса.",
+            "Dodge jumps where the stick points. Pause stops time to think."
+                    + "|«Уворот» прыгает туда, куда смотрит стик. «Пауза» даёт подумать."
+                    + "|«Ухил» стрибає туди, куди дивиться стік. «Пауза» дає подумати.",
+            "Tap the minimap for the map, the wolf medallion for the hero."
+                    + "|Нажмите на миникарту - откроется карта, на медальон волка - герой."
+                    + "|Торкніться мінікарти - відкриється карта, медальйона вовка - герой."};
 
     private void closeHelp() {
         helpOpen = false;
@@ -1536,20 +1893,9 @@ public class TouchControls extends View {
     }
 
     private void drawHelp(Canvas c) {
-        c.drawColor(0x99000000);
-        float w = Math.min(getWidth() * 0.96f, 760 * density), h = Math.min(getHeight() * 0.96f, 340 * density);
+        float w = Math.min(getWidth() * 0.96f, 760 * density), h = Math.min(getHeight() * 0.96f, 380 * density);
         RectF r = new RectF((getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2);
-        fill.setStyle(Paint.Style.FILL);
-        fill.setColor(0xf017110b);
-        c.drawRoundRect(r, 14 * density, 14 * density, fill);
-        edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(2 * density);
-        edge.setColor(ACCENT);
-        c.drawRoundRect(r, 14 * density, 14 * density, edge);
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setTextSize(20 * density);
-        text.setColor(ACCENT);
-        c.drawText(Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"), r.centerX(), r.top + 34 * density, text);
+        drawSheet(c, r, Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"));
         float top = r.top + 48 * density, row = (r.bottom - 30 * density - top) / HELP.length;
         text.setTextSize(Math.min(16 * density, row * 0.55f));
         float size = text.getTextSize(), widest = 0;
@@ -1559,16 +1905,15 @@ public class TouchControls extends View {
         text.setTextAlign(Paint.Align.LEFT);
         for (int i = 0; i < HELP.length; i++) {
             float y = top + row * (i + 0.5f) + text.getTextSize() * 0.35f;
-            fill.setColor(ACCENT);
-            c.drawCircle(r.left + 22 * density, y - text.getTextSize() * 0.35f, 3 * density, fill);
+            stud(c, r.left + 24 * density, y - text.getTextSize() * 0.35f, 4 * density, i == 2 ? 0xffe0442c : ACCENT);
             text.setColor(i == 2 ? 0xffffd58a : TXT);
             c.drawText(loc(HELP[i]), r.left + 34 * density, y, text);
         }
         text.setTextAlign(Paint.Align.CENTER);
         text.setTextSize(11 * density);
         text.setColor(MUTED);
-        c.drawText(Lang.tr("Tap to close. Again: gear, Controls.", "Нажмите, чтобы закрыть. Снова: шестерёнка, «Управление».",
-                "Торкніться, щоб закрити. Знову: шестерня, «Керування»."), r.centerX(), r.bottom - 11 * density, text);
+        c.drawText(Lang.tr("Tap to close. Again: gear, System.", "Нажмите, чтобы закрыть. Снова: шестерёнка, «Система».",
+                "Торкніться, щоб закрити. Знову: шестерня, «Система»."), r.centerX(), r.bottom - 11 * density, text);
     }
 
     /** A line of text, made smaller when it is wider than `room`. */
@@ -1638,11 +1983,19 @@ public class TouchControls extends View {
             }
         } else {
             drawAim(c);
-            drawStick(c);
+            if (!pad) drawStick(c);
             for (Button b : buttons) if (visible(b) && !(wheelOpen && b.right)) drawButton(c, b);
             if (wheelOpen) drawWheel(c);
         }
         if (!gearRect.isEmpty()) drawGear(c);
+        if (heatNoteUntil != 0 && !panelOpen) {
+            text.setTextSize(12 * density);
+            text.setColor(PALE);
+            text.setShadowLayer(2 * density, 0, 0, 0xff0a0705);
+            c.drawText(Lang.tr("The phone is hot: 30 FPS until it cools", "Телефон горячий: 30 FPS, пока не остынет",
+                    "Телефон гарячий: 30 FPS, доки не охолоне"), getWidth() / 2f, getHeight() - 22 * density, text);
+            text.clearShadowLayer();
+        }
         if (showFps) drawPerf(c);
         if (panelOpen) drawPanel(c);
         if (helpOpen) drawHelp(c);
