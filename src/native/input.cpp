@@ -471,6 +471,7 @@ void TouchPoint(int x, int y) {
     TouchMoved();
     PostWindowMessage(kWmMouseMove, ButtonState(), CursorPacked());
 }
+bool PlayerPaused();  // d3d9.cpp
 std::atomic<int> g_text_request{-1};
 // Once per event pump. Soft keyboard: SDL's text input calls have to come from the event thread.
 void PumpTouch() {
@@ -486,6 +487,7 @@ void PumpTouch() {
 #include <jni.h>
 #define TOUCH(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_witcherre_game_TouchControls_##name
 TOUCH(void, nativeCameraDrag)(JNIEnv*, jclass, jint dx, jint dy) { native::TouchDrag(dx, dy); }
+TOUCH(jboolean, nativePaused)(JNIEnv*, jclass) { return native::PlayerPaused(); }
 TOUCH(jboolean, nativeMouseLook)(JNIEnv*, jclass) { return native::TouchLook(); }
 TOUCH(void, nativeMouse)(JNIEnv*, jclass, jint button, jboolean down) { native::TouchButton(button, down); }
 TOUCH(void, nativePoint)(JNIEnv*, jclass, jint x, jint y) { native::TouchPoint(x, y); }

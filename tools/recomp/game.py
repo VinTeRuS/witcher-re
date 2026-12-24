@@ -18,11 +18,17 @@ GATE_HOOKS = {0x0059c880: "GateRelight", 0x0059d560: "GateAddParts", 0x0059d6a0:
               0x007af480: "GateTreeWalk", 0x005bd680: "GateArrayRemove",
               0x005c0cf0: "GateVisibleNode",
               0x00763550: "GateQuatRotate", 0x005970b0: "GateBoxDistance", 0x007b02c0: "GateDeepestNode",
-              0x00765cf0: "GateTriangle", 0x008492e0: "GateUtf8"}
+              0x00765cf0: "GateTriangle", 0x008492e0: "GateUtf8",
+              0x00455490: "GateFinishAnimations", 0x0054ff90: "GateSphere",
+              0x00531394: "GateFindByName", 0x0044f750: "GateHasName", 0x0054b150: "GateFindNode"}
 # The game's operator new puts a one-byte tag in front of blocks over 256 bytes and returns dlmalloc's block + 1, so
 # every such object is misaligned: each integer access to it costs a fence (or a fault) on arm64. The tag moves to the
 # byte before an 8-aligned block + 8; only operator new and delete (its two users) know the offset.
 BYTE_PATCHES = {
+    # Name search loops of f_00530ec0 and f_005310a0 -> call stub; jmp past the loop (GateFindByName).
+    0x00530ef4: bytes.fromhex("e89b040000" "eb45") + b"\x90" * (0x530f40 - 0x530ef4 - 7),
+    0x005310e8: bytes.fromhex("e8a7020000" "eb3e") + b"\x90" * (0x53112d - 0x5310e8 - 7),
+    0x00531394: bytes.fromhex("c3"),
     0x007e9477: bytes.fromhex("83c608"),    # new: add esi, 1 -> 8 (size + tag)
     0x007e9480: bytes.fromhex("8d7007"      # mov esi, eax -> lea esi, [eax + 7]
                               "c606fe"      # mov byte ptr [esi], 0xfe
@@ -36,7 +42,7 @@ UNALIGNED = {
     0x004858b0, 0x00485cb0, 0x004b32c0, 0x004d04f0, 0x004de330, 0x0050f0c0, 0x00528630, 0x0052a400, 0x0052a5d0,
     0x0052a980, 0x0052a9d0, 0x0052b250, 0x0052c240, 0x00530930, 0x005384d0, 0x00538b00, 0x0053f910, 0x005480a0,
     0x005486e0, 0x00548710, 0x005487b0, 0x00549210, 0x00549250, 0x0054aec0, 0x0054afd0, 0x0054b300, 0x0054b6f0,
-    0x0054d8d0, 0x00552b70, 0x005556f0, 0x00556730, 0x005567e0, 0x005591f0, 0x0055ea20, 0x00561560, 0x00561600,
+    0x0054d8d0, 0x0054dcf0, 0x00552b70, 0x005556f0, 0x00556730, 0x005567e0, 0x005591f0, 0x0055ea20, 0x00561560, 0x00561600,
     0x00566030, 0x00567270, 0x00568980, 0x00568cb0, 0x00568ea0, 0x00570140, 0x005752a0, 0x00575f80, 0x00577da0,
     0x00577ee0, 0x0057b330, 0x0057bd10, 0x0057c620, 0x0057ceb0, 0x0057e4c0, 0x0057e690, 0x00581900, 0x0058fa90,
     0x0058faf0, 0x00590610, 0x00592360, 0x00595e30, 0x00597840, 0x00598290, 0x00599aa0, 0x0059b6d0, 0x0059e6f0,
@@ -59,4 +65,5 @@ UNALIGNED = {
     0x00a6a460, 0x00a6b0a0, 0x00a6b0e0, 0x00a6b110, 0x00a6b4d0, 0x00a6d3a0, 0x00a6d690, 0x00a6d9e0, 0x00a6ffc0,
     0x00a70020, 0x00a70110, 0x00a70170, 0x00a70210, 0x00a703c0, 0x00a70970, 0x00a70b80, 0x00a70d80, 0x00a710c0,
     0x00a8d540, 0x00a8d5a0, 0x00ab3630, 0x00ae0b00, 0x00b28c50,
+    0x00aad6d0,
 }

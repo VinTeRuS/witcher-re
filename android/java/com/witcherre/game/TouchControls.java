@@ -36,6 +36,7 @@ import java.util.Map;
  */
 public class TouchControls extends View {
     static native boolean nativeMouseLook();         // the mouse turns the camera; false: the game shows a cursor
+    static native boolean nativePaused();            // the player's own pause (Space), which shows a cursor
     static native void nativeMouse(int button, boolean down);  // 1 left, 2 right, where the cursor is
     static native void nativePoint(int x, int y);    // puts the cursor at window pixels
     static native void nativeCameraDrag(int dx, int dy);  // mouse movement
@@ -302,8 +303,10 @@ public class TouchControls extends View {
             text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path ip = new Path();
     private final RectF ir = new RectF();
+    private boolean paused;  // by the player: the only way back is the same key
+    private final RectF resumeRect = new RectF();
     private boolean ui = true;  // the game shows a cursor: menus pass the touch through
-    private static final float KB_R = 20f;  // dp, the soft keyboard button in menus
+    private static final float KB_R = 20f, SIDE_STEP = 46;  // dp, the small buttons in menus
     private float kbX, kbY;
     private boolean kbOn;
 
@@ -339,11 +342,16 @@ public class TouchControls extends View {
         postDelayed(new Runnable() {
             @Override
             public void run() {
-                boolean now;
+                boolean now, pause = false;
                 try {
                     now = !nativeMouseLook();
+                    pause = nativePaused();
                 } catch (UnsatisfiedLinkError e) {
                     now = true;
+                }
+                if (pause != paused) {
+                    paused = pause;
+                    invalidate();
                 }
                 if (now != ui) {
                     releaseAll();
@@ -364,7 +372,7 @@ public class TouchControls extends View {
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         kbX = 28 * density;
-        kbY = 150 * density;  // below the HUD's medallion and style icons
+        kbY = h - 28 * density;
         // at 120-140% a small phone has no room: buttons would cover each other and the edge
         unit = density * Math.min(scale, Math.max(0.8f, Math.min(w / (640 * density), h / (290 * density))));
         final float u = unit;
@@ -390,12 +398,17 @@ public class TouchControls extends View {
         stickY = knobY = stickHomeY;
         float pw = Math.min(w * 0.94f, 860 * density), ph = Math.min(h * 0.96f, 500 * density);
         panel.set((w - pw) / 2, (h - ph) / 2, (w + pw) / 2, (h + ph) / 2);
+        resumeRect.set(w / 2f - 80 * density, 60 * density, w / 2f + 80 * density, 104 * density);
         placeGear();
     }
 
-    /** The gear is one of the left edge buttons in menus and sits next to MENU in the game. */
+    /** The gear is in the "..." row in menus and sits next to MENU in the game. */
     private void placeGear() {
-        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX : 255 * unit, cy = ui && !editing ? kbY + 44 * density : 28 * unit;
+        if (ui && !editing && !moreOpen) {
+            gearRect.setEmpty();
+            return;
+        }
+        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX + SIDE_STEP * density : 255 * unit, cy = ui && !editing ? kbY : 28 * unit;
         gearRect.set(cx - r, cy - r, cx + r, cy + r);
     }
 
@@ -543,10 +556,11 @@ public class TouchControls extends View {
         wheelPointer = wheelPick = -1;
     }
 
-    /** The menu's own buttons down the left edge (the game's panels fill the rest): 0 ABC, 1 the gear, 2 right click,
-     *  3 Esc, 4 the over-the-shoulder camera (F3), for a game that starts or was saved with the view from above. */
+    /** Menus and dialogues show one small button in the bottom left corner, 0 "...". It opens a row to its right: 1 the
+     *  gear, 2 right click, 3 Esc, 4 the over-the-shoulder camera (F3), for a game that starts or was saved with the
+     *  view from above, 5 ABC. */
     private boolean onSide(int i, float x, float y) {
-        return Math.hypot(x - kbX, y - (kbY + 44 * i * density)) <= KB_R * density * 1.15f;
+        return (i == 0 || moreOpen) && Math.hypot(x - (kbX + SIDE_STEP * i * density), y - kbY) <= KB_R * density * 1.15f;
     }
 
     private void setKeyboard(boolean on) {
@@ -643,7 +657,7 @@ public class TouchControls extends View {
     /** The gear is drawn small in menus; its target is at least 44 dp. */
     private boolean onGear(float x, float y) {
         float half = Math.max(gearRect.width() / 2, 22 * density);
-        return Math.abs(x - gearRect.centerX()) <= half && Math.abs(y - gearRect.centerY()) <= half;
+        return !gearRect.isEmpty() && Math.abs(x - gearRect.centerX()) <= half && Math.abs(y - gearRect.centerY()) <= half;
     }
 
     /** The phone's back button: closes what the overlay has open, else the game's Esc, held long enough to be read. */
@@ -698,8 +712,21 @@ public class TouchControls extends View {
         }
         if (ui) {  // SDL sees the touch: mouse at the finger, except the keyboard button
             if (action == MotionEvent.ACTION_DOWN) {
+                if (paused && resumeRect.contains(x, y)) {
+                    tapKey(KeyEvent.KEYCODE_SPACE);
+                    buzz();
+                    return true;
+                }
                 if (onSide(0, x, y)) {
-                    setKeyboard(!kbOn);
+                    moreOpen = !moreOpen;
+                    rightTap = false;
+                    placeGear();
+                    buzz();
+                    invalidate();
+                    return true;
+                }
+                if (onSide(5, x, y)) {
+                    setKeyboard(true);  // the keyboard covers this row: it closes with its own button
                     return true;
                 }
                 if (onSide(2, x, y)) {
@@ -1341,21 +1368,24 @@ public class TouchControls extends View {
         }
         if (ui) {
             fill.setStyle(Paint.Style.FILL);
-            String[] side = {"ABC", null, Lang.tr("RMB", "ПКМ", "ПКМ"), Lang.tr("BACK", "НАЗАД", "НАЗАД"), Lang.tr("VIEW", "ВИД", "ВИД")};
-            for (int i = 0; i < side.length; i++) {
+            if (paused) drawPill(c, resumeRect, Lang.tr("CONTINUE", "ПРОДОЛЖИТЬ", "ПРОДОВЖИТИ"), true);
+            disc(c, kbX, kbY, 17 * density, moreOpen);
+            drawIcon(c, "more", kbX, kbY, 9 * density, PALE);
+            String[] side = {null, null, Lang.tr("RMB", "ПКМ", "ПКМ"), Lang.tr("BACK", "НАЗАД", "НАЗАД"), Lang.tr("VIEW", "ВИД", "ВИД"), "ABC"};
+            for (int i = 0; moreOpen && i < side.length; i++) {
                 if (side[i] == null) continue;
-                float sy = kbY + 44 * i * density;
-                disc(c, kbX, sy, 17 * density, i == 0 ? kbOn : i == 2 && rightTap);
+                float sx = kbX + SIDE_STEP * i * density;
+                disc(c, sx, kbY, 17 * density, i == 2 && rightTap);
                 text.setColor(alpha(TXT, 1f));
                 text.setTextSize((side[i].length() > 4 ? 8 : 9.5f) * density);
-                c.drawText(side[i], kbX, sy + text.getTextSize() * 0.35f, text);
+                c.drawText(side[i], sx, kbY + text.getTextSize() * 0.35f, text);
             }
         } else {
             drawStick(c);
             for (Button b : buttons) if (visible(b) && !(wheelOpen && b.right)) drawButton(c, b);
             if (wheelOpen) drawWheel(c);
         }
-        drawGear(c);
+        if (!gearRect.isEmpty()) drawGear(c);
         if (showFps) drawPerf(c);
         if (panelOpen) drawPanel(c);
     }

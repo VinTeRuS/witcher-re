@@ -121,6 +121,15 @@ bool EmulateUnaligned(siginfo_t* info, void* context) {
         DescribeAddress(line, sizeof(line), "pc", mc.pc);
         Log("unaligned access %llu, %s", (unsigned long long)n, line + strlen("crash: "));
     }
+    // Each instruction that got here 1000 times once: the powers of two above only show the busiest one.
+    static struct { uint64_t pc; uint32_t hits; } seen[256];
+    auto& slot = seen[(mc.pc >> 2) % 256];
+    if (slot.pc != mc.pc) slot = {mc.pc, 0};
+    if (++slot.hits == 1000) {
+        char line[512];
+        DescribeAddress(line, sizeof(line), "pc", mc.pc);
+        Log("unaligned access, 1000 times: %s", line + strlen("crash: "));
+    }
     mc.pc += 4;
     return true;
 }

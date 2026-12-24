@@ -1202,12 +1202,15 @@ void GpuFrame(IDirect3DDevice9* dev, uint64_t frame);
 // profile = 1: the engine's pause state, for the dialogues that freeze on a phone. Read-only; addresses are witcher.exe's.
 // internal = CClientExoApp::m_pcExoApp, +0x4f0 pause bits, +0x4f4 CExoLinkedList of objects a pause leaves running,
 // [[+0x48]+0x58]+0x2b8 the area's object count (BuildDialogPauseExclusionList picks the creatures out of that list).
+// The player's own pause (Space) is bit 4, an open panel bit 8. The touch overlay offers the way back from the first.
+std::atomic<bool> g_player_paused{false};
+bool PlayerPaused() { return g_player_paused.load(std::memory_order_relaxed); }
 static void PauseDiag() {
     static const bool on = SettingInt("profile", 0) != 0;
-    if (!on) return;
     auto next = [](uint32_t p, uint32_t off) { return p ? R32(p + off) : 0u; };
     const uint32_t in = next(next(next(0x00ee47c0u, 0), 0), 0x10);
-    if (!in) return;
+    g_player_paused.store(in && (R8(in + 0x4f0) & 12) == 4, std::memory_order_relaxed);
+    if (!in || !on) return;
     static uint32_t last = 0;
     static auto changed = std::chrono::steady_clock::now(), logged = changed;
     const uint32_t state = R8(in + 0x4f0);

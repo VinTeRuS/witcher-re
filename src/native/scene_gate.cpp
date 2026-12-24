@@ -1,7 +1,9 @@
 // Natively run or merged pieces of the engine's scene code (GATE_HOOKS in tools/recomp/game.py).
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -14,6 +16,10 @@ using namespace native;
 extern "C" {
 void f_0059c880(Ctx* c);
 void f_0059d560(Ctx* c);
+void f_00455490(Ctx* c);
+void f_0054ff90(Ctx* c);
+void f_0044f750(Ctx* c);
+void f_0054b150(Ctx* c);
 void f_0059d6a0(Ctx* c);
 void f_005bfa80(Ctx* c);
 void f_005bfb70(Ctx* c);
@@ -152,11 +158,11 @@ extern "C" int GateArrayRemove(Ctx* c) {
 
 namespace {
 const bool g_math_check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
-thread_local bool t_original[8];  // checking: the call underneath is the original's (what it calls is checked too)
-uint64_t g_checked[8], g_differ[8];
+thread_local bool t_original[12];  // checking: the call underneath is the original's (what it calls is checked too)
+uint64_t g_checked[12], g_differ[12];
 
 void Count(int which, bool differs) {
-    static const char* const kNames[8] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter"};
+    static const char* const kNames[12] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter", "owner sphere", "name search", "has name", "find node"};
     g_differ[which] += differs;
     const uint64_t n = ++g_checked[which];
     if ((n & (n - 1)) == 0 || n % 100000 == 0 || differs)  // 1, 2, 4, ...: the rare ones show too
@@ -164,6 +170,98 @@ void Count(int which, bool differs) {
 }
 
 }  // namespace
+
+namespace {
+struct SameName {  // _stricmp(s, want) == 0; most entries already differ in the first letter
+    const char* want;
+    int initial;
+    explicit SameName(uint32_t a) : want(Str(a)), initial(uint8_t(want[0])) {}
+    bool operator()(uint32_t s) const {
+        const int first = uint8_t(*Str(s)), d = first ^ initial;
+        if (d && d != 0x20 && (first | initial) < 0x80) return false;  // two ASCII letters that no case rule joins
+        return !strcasecmp(Str(s), want);
+    }
+};
+}  // namespace
+
+// The two name searches of the animation lookup (f_005310a0, f_00530ec0): the first entry of the object's list whose
+// name matches, ignoring case. Starting a dialogue makes ~24M _stricmp calls through the import table there. The loops
+// are patched out of the image (BYTE_PATCHES) to a call of the padding stub at 00531394, which this replaces.
+extern "C" int GateFindByName(Ctx* c) {
+    const uint32_t esp = c->esp;
+    const bool first_site = R32(esp) == 0x005310edu;  // else 00530ef9
+    const uint32_t obj = first_site ? c->ebx : c->edi;
+    const uint32_t name = first_site ? R32(esp + 4 + 0x24) : c->ebx;
+    const uint32_t out = first_site ? R32(esp + 4 + 0x28) : c->ebp;
+    const uint32_t list = R32(obj + 0x98), items = R32(list);
+    const int32_t n = int32_t(R32(list + 4));  // > 0, the caller tested it
+    const SameName same(name);
+    int32_t i = 0;
+    while (i < n && !same(R32(items + 4 * i) + 1)) i++;
+    if (g_math_check) {  // the original loop: the import, one entry after another
+        int32_t j = 0;
+        for (; j < n; j++) {
+            W32(c->esp -= 4, name);
+            W32(c->esp -= 4, R32(items + 4 * j) + 1);
+            W32(c->esp -= 4, 0x00531394u);
+            RecompDispatch(c, R32(0x00b3f7b0u));
+            c->esp += 8;
+            if (!c->eax) break;
+        }
+        Count(9, i != j);
+    }
+    if (i < n) W32(out, R32(items + 4 * i) + 0x44);
+    c->esp = esp + 4;
+    return 1;
+}
+
+namespace {
+// f_0054b150: the first node of the tree, parents before children, with this name.
+uint32_t FindNode(uint32_t node, uint32_t name, const SameName& same) {
+    if (!node) return 0;
+    if (same(R32(node + 0x50) + 0x20)) return node;
+    for (int32_t i = 0; i < int32_t(R32(node + 0xd4)); i++)
+        if (uint32_t found = FindNode(R32(R32(node + 0xd0) + 4 * i), name, same)) return found;
+    return 0;
+}
+}  // namespace
+
+// f_0044f750 (thiscall): is the object's name (this + 4) in the vector of strings? Asked 30k times a frame.
+extern "C" int GateHasName(Ctx* c) {
+    if (t_original[10]) return 0;
+    const uint32_t vec = R32(c->esp + 4), begin = R32(vec + 4);
+    const uint32_t n = begin ? uint32_t(int32_t(R32(vec + 8) - begin) >> 2) : 0;
+    const SameName same(c->ecx + 4);
+    uint32_t i = 0;
+    while (i < n && !same(R32(begin + 4 * i))) i++;
+    const uint32_t eax = i < n ? 1 : n & ~0xffu;  // al is the answer, the rest is what the loop leaves
+    if (g_math_check) {
+        t_original[10] = true;
+        f_0044f750(c);
+        t_original[10] = false;
+        Count(10, c->eax != eax);
+        return 1;
+    }
+    c->eax = eax;
+    c->esp += 8;
+    return 1;
+}
+
+extern "C" int GateFindNode(Ctx* c) {
+    if (t_original[11]) return 0;
+    const uint32_t node = R32(c->esp + 4), name = R32(c->esp + 8);
+    const uint32_t found = node && name ? FindNode(node, name, SameName(name)) : 0;
+    if (g_math_check) {
+        t_original[11] = true;
+        f_0054b150(c);
+        t_original[11] = false;
+        Count(11, c->eax != found);
+        return 1;
+    }
+    c->eax = found;
+    c->esp += 4;
+    return 1;
+}
 
 // The visibility pass for one node of the area's tree (f_005c0cf0: node, area, view planes). Most of its time went into
 // one list of the node's objects, each of them far away in memory, that are then found to be outside the view. They are
@@ -515,5 +613,43 @@ extern "C" int GateParameterByName(Ctx* c) {
     }
     c->eax = eax, c->ecx = ecx, c->edx = edx;
     c->esp += 16;
+    return 1;
+}
+
+// Starting a dialogue finishes every animation by stepping it 2048 s ahead (f_00455490). Each animation event on the
+// way restarts an emitter, and each restart asks for the sphere around the whole model again: over 100k walks of the
+// same 190 nodes. The first answer is reused until the fast-forward ends.
+namespace {
+thread_local bool t_finishing;
+thread_local std::unordered_map<uint32_t, std::array<uint32_t, 4>> t_spheres;
+}  // namespace
+
+extern "C" int GateFinishAnimations(Ctx* c) {
+    if (t_finishing) return 0;
+    struct Scope {
+        Scope() { t_finishing = true, t_spheres.clear(); }
+        ~Scope() { t_finishing = false; }
+    } scope;
+    f_00455490(c);
+    return 1;
+}
+
+extern "C" int GateSphere(Ctx* c) {
+    // only the emitter's question; the walk's own recursion returns elsewhere
+    if (!t_finishing || R32(c->esp) != 0x0052c9df || t_original[8]) return 0;
+    const uint32_t node = c->ecx, centre = R32(c->esp + 4), radius = R32(c->esp + 8);
+    const auto it = t_spheres.find(node);
+    if (it == t_spheres.end() || g_math_check) {
+        t_original[8] = true;
+        f_0054ff90(c);
+        t_original[8] = false;
+        const std::array<uint32_t, 4> now{R32(centre), R32(centre + 4), R32(centre + 8), R32(radius)};
+        if (it == t_spheres.end()) t_spheres.emplace(node, now);
+        else Count(8, it->second != now);
+        return 1;
+    }
+    for (int i = 0; i < 3; i++) W32(centre + 4 * i, it->second[i]);
+    W32(radius, it->second[3]);
+    c->esp += 12;
     return 1;
 }
