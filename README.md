@@ -1,5 +1,7 @@
 # The Witcher for Android
 
+English | [Русский](README.ru.md)
+
 An unofficial Android port of The Witcher: Enhanced Edition (2007, CD Projekt RED; GOG build). The Windows game
 (`witcher.exe`) is statically recompiled from x86 to C with [recompkit](https://github.com/VinTeRuS/recompkit) and runs
 natively on arm64. A small native host replaces Windows, and DXVK draws the game's Direct3D 9 through Vulkan.
