@@ -382,7 +382,9 @@ uint32_t OpenGuestFile(const char* name, const char* mode) {
         return 0;
     }
     if (strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
-    int fd = open(HostPath(name).c_str(), flags, 0666);
+    const std::string host = HostPath(name);
+    int fd = open(host.c_str(), flags, 0666);
+    if (flags != O_RDONLY) SaveFileLog("write", host, fd >= 0);
     if (fd < 0) {
         Errno() = errno;
         return 0;
@@ -661,11 +663,19 @@ C(fopen_s) {
 }
 C(fclose) {
     FILE* f = HostFile(Arg(c, 0));
+    bool ok = f != nullptr;
     if (f && f != stdin && f != stdout && f != stderr) {
-        fclose(f);
+        // A full disk may only show at the last flush: the game gets EOF and the log gets the file's name.
+        const bool failed = ferror(f);
+        char link[32], path[512] = "?";
+        snprintf(link, sizeof link, "/proc/self/fd/%d", fileno(f));
+        const ssize_t n = readlink(link, path, sizeof path - 1);
+        if (n > 0) path[n] = 0;
+        ok = fclose(f) == 0;
+        if (failed || !ok) Log("write failed: %s (%s)", path, ok ? "an earlier write" : strerror(errno));
         RemapGuestFile(Arg(c, 0), nullptr);
     }
-    Return(c, f ? 0 : 0xffffffffu);
+    Return(c, ok ? 0 : 0xffffffffu);
 }
 C(fread) {
     FILE* f = HostFile(Arg(c, 3));

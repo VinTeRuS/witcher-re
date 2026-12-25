@@ -114,11 +114,12 @@ $(OUT)/libturnipprobe.so: turnip_probe.cpp turnip_load.h
 $(OUT)/$(BINARY): $(OBJS)
 	$(CXX) -o $@ $^ $(LDFLAGS) -Wl,--wrap=f_0070e730,--wrap=f_00a8b1e0,--wrap=f_101f1875,--wrap=f_007f1f20,--wrap=f_004484f0,--wrap=f_0041f120,--wrap=f_0044e0d0
 
-$(OUT)/%.o: %.cpp guest.h cores.h dxt.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
+$(OUT)/%.o: %.cpp guest.h cores.h dxt.h dxt_astc.h dxt_mips.h parallel.h win.h crt.h crt80_pure.h crt_text.h turnip_load.h $(RUNTIME)/runtime.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 $(OUT)/main.o: ui_fonts.h
+$(OUT)/kernel32.o: ui_hud.h
 
 $(OUT)/d3d9.o: d3d9_gen.inc d3d9_queue.inc d3dx_queue.inc d3dx_queue_wraps.inc
 

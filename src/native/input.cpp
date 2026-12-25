@@ -473,7 +473,8 @@ void TouchPoint(int x, int y) {
 }
 // What the game's cursor says about the screen centre: 0 nothing to fight, 1 an enemy (one of its combat cursors), 2 the
 // "continued" one (flaming sword): an attack now continues the combo, so it follows the game's difficulty setting. The
-// port shows no cursor in mouse look, so the overlay draws it. Read only; updated on the game's thread.
+// port shows no cursor in mouse look, so the overlay draws it. 3: a blow of a sequence runs (cursor "inseq", +0x12c).
+// Read only; updated on the game's thread.
 // CClientExoApp = **0xee47c0; its internal (+0x10) holds CGuiInGame (+0x80) and the cursor owner (+0x9c).
 // CGuiInGame+0x120..0x134 are the combat cursor ids the scripts chose, +0x124 "continued"; owner+0x1d8 is the id on
 // screen (witcher.exe 0x41abb0).
@@ -486,11 +487,40 @@ static int ReadAim() {
     uint32_t on = gui && cur ? R32(cur + 0x1d8) : 0;
     if (!on) return 0;
     if (on == R32(gui + 0x124)) return 2;
+    if (on == R32(gui + 0x12c)) return 3;
     for (uint32_t off = 0x120; off <= 0x134; off += 4)
         if (on == R32(gui + off)) return 1;
     return 0;
 }
 int TouchAim() { return g_aim; }
+// The engine keeps the player's creature it looked up last (0x409610: id 0xc280bc, object 0xc50eac); 0 while there is
+// no telling.
+static uint32_t PlayerCreature() {
+    uint32_t a = R32(0x00ee47c0);
+    uint32_t app = a ? R32(a) : 0;
+    uint32_t in = app ? R32(app + 0x10) : 0;
+    return in && R32(in + 0x50) == R32(0x00c280bc) ? R32(0x00c50eac) : 0;
+}
+// How many signs Geralt knows, -1 unknown: +0xb8 is the creature's CNWCreatureProxy, +0x13c there what Lua's
+// GetNumberKnownSpells returns.
+std::atomic<int> g_signs{-1};
+static int ReadSigns() {
+    uint32_t creature = PlayerCreature();
+    uint32_t proxy = creature ? R32(creature + 0xb8) : 0;
+    return proxy && R32(proxy) == 0x00bbf448 ? int(R32(proxy + 0x13c) & 0xffff) : -1;
+}
+// Whether a potion is in any of the three quick slots, -1 unknown: item ids by inventory slot from +0x1f4 (what Lua's
+// GetEquippedItem reads, 0x4a3c40), 0x7f000000 none; CINVENTORY_SLOT_ELIXIR1..3 are bits 21..23.
+std::atomic<int> g_belt{-1};
+static int ReadBelt() {
+    uint32_t creature = PlayerCreature();
+    if (!creature) return -1;
+    for (int slot = 21; slot <= 23; ++slot)
+        if (R32(creature + 0x1f4 + 4 * slot) != 0x7f000000) return 1;
+    return 0;
+}
+int TouchSigns() { return g_signs; }
+int TouchBelt() { return g_belt; }
 
 // ---- aim help ----
 // The game acts on what is exactly under the screen centre, a mouse's precision. Its world pick (0x41f120: this =
@@ -578,6 +608,10 @@ void PumpTouch() {
     if (TouchMode()) {
         FlushButtons();  // presses that wait for the cursor
         g_aim = ReadAim();
+        if (TouchLook()) {  // in the world, not while a level loads
+            g_signs = ReadSigns();
+            g_belt = ReadBelt();
+        }
     }
     int r = g_text_request.exchange(-1);
     if (r == 1) SDL_StartTextInput();
@@ -603,6 +637,8 @@ extern "C" void __wrap_f_0044e0d0(Ctx* c) {
 TOUCH(void, nativeCameraDrag)(JNIEnv*, jclass, jint dx, jint dy) { native::TouchDrag(dx, dy); }
 TOUCH(jboolean, nativePaused)(JNIEnv*, jclass) { return native::PlayerPaused(); }
 TOUCH(jboolean, nativeMouseLook)(JNIEnv*, jclass) { return native::TouchLook(); }
+TOUCH(jint, nativeSigns)(JNIEnv*, jclass) { return native::TouchSigns(); }
+TOUCH(jint, nativeBelt)(JNIEnv*, jclass) { return native::TouchBelt(); }
 TOUCH(jint, nativeAim)(JNIEnv*, jclass) { return native::TouchAim(); }
 TOUCH(void, nativeAimHelp)(JNIEnv*, jclass, jboolean on) { native::g_aim_help = on; }
 TOUCH(void, nativeMouse)(JNIEnv*, jclass, jint button, jboolean down) { native::TouchButton(button, down); }

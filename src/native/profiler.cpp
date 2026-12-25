@@ -343,7 +343,7 @@ void PerfReport(double frames) {
     t.clear();
     // D3D worker and DXVK threads: CPU a frame, summed by name.
     static std::unordered_map<int, uint64_t> last_cpu;
-    std::map<std::string, double> by_name;
+    std::map<std::string, double> by_name, others;  // others: what the phone's "all threads" holds besides these
     if (DIR* d = opendir("/proc/self/task")) {
         while (dirent* e = readdir(d)) {
             const int tid = atoi(e->d_name);
@@ -355,9 +355,9 @@ void PerfReport(double frames) {
                 fclose(f);
             }
             name[strcspn(name, "\n")] = 0;
-            if (strncmp(name, "dxvk", 4) && strncmp(name, "d3d", 3)) continue;
             const uint64_t ns = ReadSchedstat(tid, nullptr);
-            by_name[name] += (ns - last_cpu[tid]) / 1e6 / frames;
+            const bool ours = !strncmp(name, "dxvk", 4) || !strncmp(name, "d3d", 3);
+            if (tid != int(gettid())) (ours ? by_name : others)[name] += (ns - last_cpu[tid]) / 1e6 / frames;
             last_cpu[tid] = ns;
         }
         closedir(d);
@@ -367,6 +367,15 @@ void PerfReport(double frames) {
         snprintf(item, sizeof item, " %s %.2f", name.c_str(), ms);
         line += item;
     }
+    std::vector<std::pair<double, std::string>> top;
+    for (auto& [name, ms] : others) top.push_back({ms, name});
+    std::sort(top.rbegin(), top.rend());
+    std::string rest;
+    for (size_t k = 0; k < top.size() && k < 8 && top[k].first >= 0.05; ++k) {
+        snprintf(item, sizeof item, " %s %.2f", top[k].second.c_str(), top[k].first);
+        rest += item;
+    }
+    Log("perf: CPU ms a frame, other threads:%s", rest.c_str());
     std::string cores;
     int total = 0;
     for (auto& [cpu, c] : g_cores) total += c;

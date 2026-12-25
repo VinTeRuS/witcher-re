@@ -8,19 +8,19 @@ natively on arm64. A small native host replaces Windows, and DXVK draws the game
 
 **No game files are included.** You need your own copy of The Witcher: Enhanced Edition for PC.
 
-> **Status: early test version (0.0.7-test).** The prologue is playable on a Pixel 6. The rest of the game has not been
-> played through on a phone yet.
+> **Status: first beta (0.0.9).** Tested on one phone, a Pixel 6, and only in the prologue. The rest of the game has not
+> been played on a phone yet, so expect bugs.
 
 ## Requirements
 
 - arm64 phone with Android 10 or newer and Vulkan 1.1
 - About 15 GB of free storage with all languages
-- Tested on Pixel 6 (Mali-G78): about 30 fps at 720p once the phone is warm
+- Tested on Pixel 6 (Mali-G78): about 40 fps at 720p while the phone is cool, 25-30 once it is warm
 - Snapdragon (Adreno): the Turnip driver is bundled, but no such phone has been tested yet
 
 ## Install
 
-1. Install the APK.
+1. Install the APK from **Releases**.
 2. On the phone's storage make a folder named `The Witcher` (or use `Android/data/com.witcherre.game/files/game`).
 3. Copy the `System` and `Data` folders of the installed game from the PC into it.
 4. Next to them make a folder named `extra` with three 32-bit Microsoft DLLs from the PC:
@@ -63,10 +63,12 @@ resized. The app's own screens are in English, Russian and Ukrainian.
 
 ## Known problems
 
-- Attack animations were reported missing on the phone; the cause is being looked for.
-- Phones get warm in long sessions, and the overheat guard then lowers the frame rate.
-- The minimap and parts of the game's interface are small on a phone screen.
-- Sign and potion buttons are shown before the game has taught them.
+- The phone gets warm within minutes, and the overheat guard then limits the game to 30 fps. Heavy places run at 23-27.
+- Short stutters, and stalls of a second or two while an area loads.
+- The game refuses to save during fights and scripted scenes, and the quick save gives no message then. Check that the
+  save is in the list before you quit.
+- Keep a few GB of storage free: on a full disk the game can lose the save it is overwriting.
+- Some of the game's own icons and text are still small on a phone screen.
 
 ## How it works
 

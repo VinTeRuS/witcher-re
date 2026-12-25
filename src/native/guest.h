@@ -20,6 +20,8 @@ void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 // A start that cannot go on: logs, shows `what` to the user and ends the process (main.cpp).
 [[noreturn]] void StartupFailure(const char* what);
 [[noreturn]] void Fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+// A line for every change of a save (and every failed one in the saves folder): a phone log shows what a save did.
+void SaveFileLog(const char* op, const std::string& host, bool ok);
 
 // ---- guest memory (memory.cpp) ----
 // Reserves the guest address space. Must run before anything is mapped.
@@ -71,6 +73,8 @@ void TouchDrag(int dx, int dy);
 bool TouchMode();  // input.cpp: Android, or WITCHERRE_TOUCH=1 on the desktop
 bool TouchLook();
 int TouchAim();           // 0 nothing, 1 an enemy at the screen centre, 2 an attack now continues the combo
+int TouchSigns();         // how many signs Geralt knows, -1 unknown
+int TouchBelt();   // a potion in a quick slot: 1, 0, -1 unknown
 extern std::atomic<bool> g_aim_help;  // input.cpp: an enemy near the centre counts as being in it
 extern std::atomic<uint64_t> g_aim_calls, g_aim_ns;
 bool AimHeld();

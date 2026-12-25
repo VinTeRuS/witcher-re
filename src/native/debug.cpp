@@ -75,16 +75,16 @@ void Run(const std::string& line) {
         fprintf(g_out, "%s\n", CStr(a, 200).c_str());
     } else if (cmd == "key") {
         std::string name;
-        int ms = 150;  // key NAME [MS]
+        int ms = 150;  // key NAME [MS]; -1 holds it, 0 lets it go
         in >> name >> ms;
         if (!in) ms = 150;
         SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
         if (sc == SDL_SCANCODE_UNKNOWN) {
             fprintf(g_out, "unknown key '%s'\n", name.c_str());
         } else {
-            InjectKey(sc, true);
-            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-            InjectKey(sc, false);
+            if (ms) InjectKey(sc, true);
+            if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            if (ms >= 0) InjectKey(sc, false);
             fprintf(g_out, "pressed %s\n", name.c_str());
         }
     } else if (cmd == "click") {
@@ -157,6 +157,8 @@ void Run(const std::string& line) {
         in >> sub >> std::dec >> a >> b;
         if (sub == "look") fprintf(g_out, "%d\n", int(TouchLook()));
         else if (sub == "aim") fprintf(g_out, "%d\n", TouchAim());
+        else if (sub == "signs") fprintf(g_out, "%d\n", TouchSigns());
+        else if (sub == "belt") fprintf(g_out, "%d\n", TouchBelt());
         else if (sub == "help") g_aim_help = a != 0;
         else if (sub == "held") fprintf(g_out, "%d\n", int(AimHeld()));
         else if (sub == "cost") fprintf(g_out, "%llu picks, %llu us\n", (unsigned long long)g_aim_calls, (unsigned long long)(g_aim_ns / 1000));

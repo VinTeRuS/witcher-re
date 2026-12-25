@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "cores.h"
+#include "ui_hud.h"
 #include "win.h"
 
 namespace native {
@@ -37,6 +38,15 @@ std::condition_variable g_kernel_cv;
 LoadedImage g_engine;
 const char* const kGuestGameDir = "C:\\Game";
 const char* const kGuestExeDir = "C:\\Game\\System";  // witcher.exe finds its data as ..\Data (witcher.ini)
+
+void SaveFileLog(const char* op, const std::string& host, bool ok) {
+    const size_t at = host.find("/The Witcher/saves/");
+    // The game builds a save from ~160 files in a folder beside it: of those only failures are worth a line.
+    if (at == std::string::npos || (ok && host.find('/', at + 19) != std::string::npos)) return;
+    const int e = errno;
+    Log("save file: %s \"%s\" -> %s", op, host.c_str() + at + 19, ok ? "ok" : strerror(e));
+    errno = e;
+}
 
 namespace {
 
@@ -154,8 +164,28 @@ std::string FullGuestPath(const char* win_path) {
     return Normalize(GuestCurrentDir() + "\\" + p);
 }
 
+// The HUD's definitions in touch mode come from the host's script (ui_hud.h), written beside the saves.
+static std::string HudPath(std::string full) {
+    static const float scale = TouchMode() ? std::strtof(Setting("hud_scale", "1.4").c_str(), nullptr) : 1.0f;
+    if (!(scale > 1.0f)) return full;
+    size_t slash = full.find_last_of('\\') + 1;
+    const char* name = full.c_str() + slash;
+    if (strcasecmp(name, kHudBase) == 0) return full.replace(slash, std::string::npos, "gui_defs_hud_v2.luc");
+    if (strcasecmp(name, "gui_defs_hud_v2.luc") != 0) return full;
+    static const bool written = [] {
+        const std::string script = HudScript(scale);
+        FILE* f = fopen(HostPath("C:\\Game\\userdata\\witcherre_hud.lua").c_str(), "wb");
+        if (!f) return false;
+        Log("hud_scale %.2f: the HUD definitions are wrapped", scale);
+        const bool ok = fwrite(script.data(), 1, script.size(), f) == script.size();
+        return fclose(f) == 0 && ok;
+    }();
+    return written ? std::string(kGuestGameDir) + "\\userdata\\witcherre_hud.lua" : full;
+}
+
 std::string HostPath(const char* win_path) {
     std::string full = FullGuestPath(win_path);
+    full = HudPath(full);
     std::string rest;
     std::string host;
     std::string game = kGuestGameDir;
@@ -1032,6 +1062,7 @@ K(CreateFileA) {
         mkdir(dir.c_str(), 0755);
     }
     int fd = open(host.c_str(), flags | O_CLOEXEC, 0644);
+    if (write) SaveFileLog("write", host, fd >= 0);
     static const bool trace = getenv("WITCHERRE_TRACE_FILES") != nullptr;
     if (trace) {
         Log("CreateFileA(%s, %x, disp %u) -> %s", name, access, disposition, fd < 0 ? strerror(errno) : "ok");
@@ -1213,12 +1244,17 @@ K(CompareFileTime) {
     Return(c, a < b ? 0xffffffffu : a > b ? 1 : 0, 2);
 }
 K(DeleteFileA) {
-    int r = unlink(HostPath(Str(Arg(c, 0))).c_str());
+    const std::string host = HostPath(Str(Arg(c, 0)));
+    int r = unlink(host.c_str());
+    SaveFileLog("delete", host, r == 0);
     if (r) SetLastError(ErrnoToWin(errno));
     Return(c, r == 0, 1);
 }
 K(MoveFileA) {
-    int r = rename(HostPath(Str(Arg(c, 0))).c_str(), HostPath(Str(Arg(c, 1))).c_str());
+    const std::string from = HostPath(Str(Arg(c, 0))), to = HostPath(Str(Arg(c, 1)));
+    int r = rename(from.c_str(), to.c_str());
+    SaveFileLog("rename from", from, r == 0);
+    SaveFileLog("rename to", to, r == 0);
     if (r) SetLastError(ErrnoToWin(errno));
     Return(c, r == 0, 2);
 }
@@ -1237,7 +1273,8 @@ K(CopyFileA) {
     size_t n;
     while (ok && (n = fread(buf, 1, sizeof(buf), in)) > 0) ok = fwrite(buf, 1, n, out) == n;
     if (in) fclose(in);
-    if (out) fclose(out);
+    if (out && fclose(out) != 0) ok = false;  // a full disk may only show here
+    SaveFileLog("copy to", to, ok);
     if (!ok) SetLastError(ERROR_FILE_NOT_FOUND);
     Return(c, ok, 3);
 }

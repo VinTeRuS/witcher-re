@@ -49,7 +49,9 @@ public class TouchControls extends View implements SensorEventListener {
     static native void nativeMouse(int button, boolean down);  // 1 left, 2 right, where the cursor is
     static native void nativePoint(int x, int y);    // puts the cursor at window pixels
     static native void nativeCameraDrag(int dx, int dy);  // mouse movement
-    static native int nativeAim();                   // 0 nothing, 1 enemy in the centre, 2 attack now continues the combo
+    static native int nativeAim();                   // 0 nothing, 1 enemy, 2 attack now continues the combo, 3 a blow runs
+    static native int nativeSigns();                 // how many signs Geralt knows, -1 unknown
+    static native int nativeBelt();                  // a potion in a quick slot: 1, 0, -1 unknown
     static native void nativeTextInput(boolean on);  // soft keyboard on/off (names of saves)
     static native float nativeFps();
     static native float nativeFrameMs();
@@ -125,12 +127,12 @@ public class TouchControls extends View implements SensorEventListener {
         new Button("Items|Вещи|Речі", "bag", KeyEvent.KEYCODE_I, 0, false, 355, false, 46, 20, MAIN),
         new Button("Map|Карта|Карта", "map", KeyEvent.KEYCODE_M, 0, false, 405, false, 46, 20, MAIN),
         new Button("More|Ещё|Ще", "more", 0, 0, false, 455, false, 46, 20, MAIN),
-        new Button("Diary|Дневник|Щоденник", "book", KeyEvent.KEYCODE_J, 0, false, 255, false, 106, 20, MORE),
-        new Button("Hero|Герой|Герой", "hero", KeyEvent.KEYCODE_H, 0, false, 305, false, 106, 20, MORE),
-        new Button("Alchemy|Алхимия|Алхімія", "flask", KeyEvent.KEYCODE_L, 0, false, 355, false, 106, 20, MORE),
-        new Button("Save|Сохран.|Зберегти", "txt", KeyEvent.KEYCODE_F5, 0, false, 405, false, 106, 20, MORE),
-        new Button("Load|Загруз.|Завант.", "txt", KeyEvent.KEYCODE_F9, 0, false, 505, false, 106, 20, MORE),
-        new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 455, false, 106, 20, MORE),
+        new Button("Diary|Дневник|Щоденник", "book", KeyEvent.KEYCODE_J, 0, false, 255, false, 110, 20, MORE),
+        new Button("Hero|Герой|Герой", "hero", KeyEvent.KEYCODE_H, 0, false, 305, false, 110, 20, MORE),
+        new Button("Alchemy|Алхимия|Алхімія", "flask", KeyEvent.KEYCODE_L, 0, false, 355, false, 110, 20, MORE),
+        new Button("Save|Сохран.|Зберегти", "txt", KeyEvent.KEYCODE_F5, 0, false, 405, false, 110, 20, MORE),
+        new Button("Load|Загруз.|Завант.", "txt", KeyEvent.KEYCODE_F9, 0, false, 505, false, 110, 20, MORE),
+        new Button("Show|Предметы|Предмети", "txt", KeyEvent.KEYCODE_ALT_LEFT, 0, false, 455, false, 110, 20, MORE),
     };
 
     // The wheels, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
@@ -267,6 +269,9 @@ public class TouchControls extends View implements SensorEventListener {
     private final RectF[] rowRects = new RectF[ROWS];
     private final RectF[] tabRects = new RectF[TABS.length];
     private final SharedPreferences prefs;
+    // The top row starts below the game's health bars, which reach this far down (a part of the screen's height).
+    private static final float HUD_BARS = 0.082f;
+    private float topShift;
     private float unit;  // pixels per layout dp: density times the size setting, capped to what the screen holds
     private float opacity = 1f, scale = 1f, camGain = LOOK_GAIN;
     private boolean vibrate = true, showFps, invertY, showLabels = true, stickFixed, holdCombo, hideWithPad, dot;
@@ -482,6 +487,11 @@ public class TouchControls extends View implements SensorEventListener {
     private float stickHomeX, stickHomeY, stickX, stickY, stickR, knobX, knobY;
     private int stickPointer = -1;
     private final boolean[] dirDown = new boolean[4];  // W A S D
+    private static final long BLOW_MS = 1000;  // measured: a blow is cut by a step up to 0.5-0.9 s after its press
+    private boolean stand;  // the stick moves nobody while a blow runs
+    private boolean swinging;  // the game's cursor says a blow of a sequence runs
+    private long blowAt;
+    private int signs = -1, belt = -1;
     private static final int[] DIR_KEYS = {K_FWD, K_LEFT, K_BACK, K_RIGHT};
     // look / tap
     private int lookPointer = -1;
@@ -519,6 +529,13 @@ public class TouchControls extends View implements SensorEventListener {
                 try {
                     now = !nativeMouseLook();
                     pause = nativePaused();
+                    int known = nativeSigns();
+                    int potions = nativeBelt();
+                    if (known != signs || potions != belt) {
+                        signs = known;
+                        belt = potions;
+                        invalidate();
+                    }
                 } catch (UnsatisfiedLinkError e) {
                     now = true;
                 }
@@ -599,6 +616,9 @@ public class TouchControls extends View implements SensorEventListener {
         } catch (UnsatisfiedLinkError e) {
             now = 0;
         }
+        swinging = now == 3;
+        if (swinging) now = 1;  // drawn and treated as an enemy in the centre
+        endStand(now);
         if (now == aim) return;
         if (now == 2) {
             buzz();
@@ -612,7 +632,7 @@ public class TouchControls extends View implements SensorEventListener {
     /** The held Attack let go and pressed anew. */
     private void strikeAgain(Button b) {
         nativeMouse(MOUSE_L, false);
-        postDelayed(() -> { if (b.pointer >= 0) nativeMouse(MOUSE_L, true); }, 40);
+        postDelayed(() -> { if (b.pointer >= 0) strike(MOUSE_L); }, 40);
     }
 
     /**
@@ -658,6 +678,7 @@ public class TouchControls extends View implements SensorEventListener {
         // at 120-140% a small phone has no room: buttons would cover each other and the edge
         unit = density * Math.min(scale, Math.max(0.8f, Math.min(w / (640 * density), h / (290 * density))));
         final float u = unit;
+        topShift = Math.max(0, h * HUD_BARS + 4 * u - 26 * u);
         for (Button b : buttons) {
             b.r = b.sizeDp * u * b.size;
             if (b.customX >= 0) {
@@ -665,7 +686,7 @@ public class TouchControls extends View implements SensorEventListener {
                 b.cy = b.customY * h;
             } else {
                 b.cx = b.right ? w - b.dx * u : b.dx * u;
-                b.cy = b.bottom ? h - b.dy * u : b.dy * u;
+                b.cy = b.bottom ? h - b.dy * u : b.dy * u + topShift;
             }
         }
         stickR = 62 * u * stickSize;
@@ -690,7 +711,7 @@ public class TouchControls extends View implements SensorEventListener {
             gearRect.setEmpty();
             return;
         }
-        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX + SIDE_STEP * density : 255 * unit, cy = ui && !editing ? kbY : 46 * unit;
+        float r = (ui && !editing ? 16 : 20) * density, cx = ui && !editing ? kbX + SIDE_STEP * density : 255 * unit, cy = ui && !editing ? kbY : 46 * unit + topShift;
         gearRect.set(cx - r, cy - r, cx + r, cy + r);
     }
 
@@ -717,6 +738,8 @@ public class TouchControls extends View implements SensorEventListener {
     }
 
     private boolean visible(Button b) {
+        if (!editing && signs == 0 && (b.mouse == MOUSE_R || b.key == K_WHEEL)) return false;  // none learned yet
+        if (!editing && belt == 0 && b.key == K_BELT) return false;  // the quick slots are empty
         return editing || !(pad && b.bottom) && ((b.ctx & MAIN) != 0 || moreOpen);
     }
 
@@ -740,13 +763,14 @@ public class TouchControls extends View implements SensorEventListener {
             wheelY = Math.max(room, Math.min(getHeight() - room, b.cy));
             return;
         }
-        if (b.mouse != 0) nativeMouse(b.mouse, true);
+        if (b.mouse != 0) strike(b.mouse);
         else if (b.key == K_DODGE) dodge();
         else key(b.key, true);
     }
 
     /** Dodge: the held direction (else backwards) let go and tapped twice; it stays held while the stick holds it. */
     private void dodge() {
+        setStand(false);
         int d = 2;
         for (int i = 0; i < 4; i++) if (dirDown[i]) d = i;
         final int dir = d, code = DIR_KEYS[d];
@@ -799,6 +823,12 @@ public class TouchControls extends View implements SensorEventListener {
         lookDownAt = SystemClock.uptimeMillis();
     }
 
+    private float movedX, movedY;  // the knob as the last redraw for a move drew it
+
+    private int dirMask() {
+        return (dirDown[0] ? 1 : 0) | (dirDown[1] ? 2 : 0) | (dirDown[2] ? 4 : 0) | (dirDown[3] ? 8 : 0);
+    }
+
     private void updateStick(float x, float y) {
         float dx = x - stickX, dy = y - stickY;
         float len = (float) Math.sqrt(dx * dx + dy * dy);
@@ -819,9 +849,31 @@ public class TouchControls extends View implements SensorEventListener {
         for (int i = 0; i < 4; i++) {
             if (want[i] != dirDown[i]) {
                 dirDown[i] = want[i];
-                key(DIR_KEYS[i], want[i]);
+                if (!stand) key(DIR_KEYS[i], want[i]);
             }
         }
+    }
+
+    /** The game drops a blow as soon as Geralt walks, and a thumb rests on the stick: he stands until the blow is over. */
+    private void setStand(boolean on) {
+        if (on) blowAt = SystemClock.uptimeMillis();
+        if (on == stand) return;
+        stand = on;
+        for (int i = 0; i < 4; i++) if (dirDown[i]) key(DIR_KEYS[i], !on);
+    }
+
+    private void endStand(int now) {
+        if (!stand || SystemClock.uptimeMillis() - blowAt < BLOW_MS) return;
+        // A later blow of a combo ends 1.8 s after its press, and a step there or in the window after it ends the combo.
+        if (swinging || now == 2) return;
+        if (now != 0) for (Button b : buttons) if (b.mouse == MOUSE_L && b.pointer >= 0) return;
+        setStand(false);
+    }
+
+    /** A press of the game's mouse button: a blow or a sign when an enemy is under the cursor. */
+    private void strike(int button) {
+        if (aim != 0) setStand(true);
+        nativeMouse(button, true);
     }
 
     private void releaseStick() {
@@ -975,8 +1027,10 @@ public class TouchControls extends View implements SensorEventListener {
             return true;
         }
         if (panelOpen) {
-            if (action == MotionEvent.ACTION_UP) panelTap(x, y);
-            invalidate();
+            if (action == MotionEvent.ACTION_UP) {  // nothing in the panel follows a moving finger
+                panelTap(x, y);
+                invalidate();
+            }
             return true;
         }
         if (editing) {
@@ -1081,6 +1135,8 @@ public class TouchControls extends View implements SensorEventListener {
                             stickY = y;
                         }
                         updateStick(x, y);
+                        movedX = knobX;
+                        movedY = knobY;
                     }
                 } else if (lookPointer < 0) {
                     startLook(id, x, y);
@@ -1088,7 +1144,8 @@ public class TouchControls extends View implements SensorEventListener {
                 invalidate();
                 return true;
             }
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_MOVE: {
+                int pick = wheelPick, dirs = dirMask();
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int pid = e.getPointerId(i);
                     float px = e.getX(i), py = e.getY(i);
@@ -1113,8 +1170,14 @@ public class TouchControls extends View implements SensorEventListener {
                         lookY = py;
                     }
                 }
-                invalidate();
+                // A redraw costs the UI and render threads milliseconds: not for a camera drag or a thumb's tremble.
+                if (wheelPick != pick || dirMask() != dirs || Math.abs(knobX - movedX) >= 1 || Math.abs(knobY - movedY) >= 1) {
+                    movedX = knobX;
+                    movedY = knobY;
+                    invalidate();
+                }
                 return true;
+            }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_CANCEL:
@@ -1132,11 +1195,12 @@ public class TouchControls extends View implements SensorEventListener {
                 } else if (id == lookPointer) {
                     lookPointer = -1;
                     if (!lookMoved && SystemClock.uptimeMillis() - lookDownAt < TAP_MS) {
-                        float hud = getHeight() * 0.2f;  // the game's HUD corners: medallion, minimap
-                        if (y < hud && x < hud) tapKey(KeyEvent.KEYCODE_H);
-                        else if (y < hud && x > getWidth() - hud * 1.2f) tapKey(KeyEvent.KEYCODE_M);
+                        // the game's HUD corners, as large as ui_hud.h makes them: medallion, minimap
+                        float h = getHeight();
+                        if (y < h * 0.26f && x < h * 0.26f) tapKey(KeyEvent.KEYCODE_H);
+                        else if (y < h * 0.31f && x > getWidth() - h * 0.49f) tapKey(KeyEvent.KEYCODE_M);
                         else {
-                            nativeMouse(MOUSE_L, true);  // the native side holds it long enough for the game to see
+                            strike(MOUSE_L);  // the native side holds it long enough for the game to see
                             nativeMouse(MOUSE_L, false);
                         }
                     }
@@ -1928,7 +1992,7 @@ public class TouchControls extends View implements SensorEventListener {
         c.drawColor(0x66000000);
         drawStick(c);
         for (Button b : buttons) drawButton(c, b);
-        float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 146 * density;  // below the two rows of buttons
+        float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 146 * density + topShift;  // below the two rows of buttons
         text.setTextSize(13 * density);
         text.setColor(TXT);
         drawFit(c, Lang.tr("Drag the buttons and the stick, tap one to resize it",

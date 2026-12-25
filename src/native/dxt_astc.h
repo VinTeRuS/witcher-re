@@ -57,6 +57,11 @@ inline void PutTrits(Bits& out, const uint8_t* v, unsigned n, unsigned bits) {
         unsigned t = 0, mul = 1;
         for (unsigned k = 0; k < 5 && i + k < n; ++k, mul *= 3) t += (v[i + k] >> bits) * mul;
         const unsigned T = table.code[t];
+        if (!bits) {  // the weights: the group is its code, cut off after the last value
+            const unsigned left = n - i, width = left < 5 ? kAt[left] : 8;
+            out.Put(T & ((1u << width) - 1), width);
+            continue;
+        }
         for (unsigned k = 0; k < 5 && i + k < n; ++k) {
             out.Put(v[i + k] & ((1u << bits) - 1), bits);
             out.Put(T >> kAt[k] & ((1u << kWidth[k]) - 1), kWidth[k]);

@@ -594,7 +594,11 @@ C(_wfullpath) {
 
 // ---------------- files by name ----------------
 std::string Host(uint32_t wide) { return HostPath(WideToUtf8(wide).c_str()); }
-void Remove(Ctx* c, const std::string& host) { ReturnResult(c, unlink(host.c_str())); }
+void Remove(Ctx* c, const std::string& host) {
+    const int r = unlink(host.c_str());
+    SaveFileLog("delete", host, r == 0);
+    ReturnResult(c, r);
+}
 C(remove) { Remove(c, HostPath(Str(Arg(c, 0)))); }
 C(_wremove) { Remove(c, Host(Arg(c, 0))); }
 C(rename) {
@@ -604,7 +608,10 @@ C(rename) {
         Errno() = EACCES;
         return Return(c, kFail);
     }
-    ReturnResult(c, rename(from.c_str(), to.c_str()));
+    const int r = rename(from.c_str(), to.c_str());
+    SaveFileLog("rename from", from, r == 0);
+    SaveFileLog("rename to", to, r == 0);
+    ReturnResult(c, r);
 }
 C(_wchmod) {  // only _S_IWRITE (0x80) exists on Windows
     std::string p = Host(Arg(c, 0));
@@ -697,6 +704,7 @@ void Open(Ctx* c, const std::string& host) {
     if (o & 0x200) flags |= O_TRUNC;
     if (o & 0x400) flags |= O_EXCL;
     int fd = open(host.c_str(), flags, (Arg(c, 2) & 0x80) ? 0644 : 0444);
+    if (flags != O_RDONLY) SaveFileLog("write", host, fd >= 0);
     // _O_BINARY 0x8000, _O_TEXT 0x4000, else _fmode
     if (fd >= 0 && !(o & 0x8000) && ((o & 0x4000) || !(R32(FmodeAddr()) & 0x8000))) {
         std::lock_guard<std::mutex> lock(g_text_mutex);
