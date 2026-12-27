@@ -80,7 +80,14 @@ extern std::atomic<uint64_t> g_aim_calls, g_aim_ns;
 bool AimHeld();
 void TouchButton(int button, bool down);
 void TouchPoint(int x, int y);
+void TouchNav(int x, int y, int dir);  // dir as below
+int TouchNavResult();
 void PumpTouch();
+// guinav.cpp: the d-pad in menus. Dir 0 left, 1 right, 2 up, 3 down; points are GUI pixels, y from the bottom.
+constexpr int64_t kNavPending = -1, kNavStay = -2, kNavStep = -3;  // or y << 16 | x
+void GuiNavRequest(int x, int y, int dir);
+int64_t GuiNavAnswer();
+void GuiNavPump(bool cursor_view);
 // Hang diagnostics (watchdog.cpp): guest threads register themselves; the watchdog watches the frame counter.
 void RegisterGuestThread();
 
@@ -181,7 +188,7 @@ int SettingInt(const char* key, int def);
 // What the main (rendering) thread waits for, for the perf log lines (profiler.cpp). Wall time of the leaf call that
 // can block; other threads are not timed.
 enum WaitCause { kWaitQueue, kWaitPresent, kWaitLimit, kWaitLock, kWaitQuery, kWaitSleep, kWaitObject, kWaitCs, kWaitCauses };
-// Which thread this is: one register read. (thread_local on the phone is emulated: a call and pthread_getspecific.)
+// Which thread this is: one register read, without a thread_local
 inline uintptr_t ThreadSelf() { return reinterpret_cast<uintptr_t>(__builtin_thread_pointer()); }
 extern thread_local bool tl_main_thread;
 extern uint64_t g_wait_ns[kWaitCauses], g_wait_count[kWaitCauses];  // written by the main thread only
@@ -198,9 +205,9 @@ struct MainWait {
     }
 };
 void CtxSlotForThisThread();   // RecompDispatch reaches this thread's context without thread_local
-void PerfMainThread();         // the calling thread renders: its waits are counted, setting profile = 1 samples it
+void PerfMainThread();         // the calling thread renders: its waits are counted, its CPU time is sampled
 void PerfFrameTick();          // every Present of that thread
-void PerfSlowFrame(uint64_t frame, bool slow);
+void PerfSlowFrame(uint64_t frame, double ms);
 void PerfReport(double frames);  // with the other perf lines
 
 // fps_limit when witcherre.ini has none: on a phone, frames above 60 only heat it.

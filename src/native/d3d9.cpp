@@ -1,4 +1,5 @@
 #include <time.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 // D3D9 for the native host: the engine's COM calls are forwarded to DXVK (D3D9 on Vulkan, built natively).
 //
@@ -37,6 +38,7 @@
 #include "dxt.h"
 #include "dxt_astc.h"
 #include "dxt_mips.h"
+#include "dxt_mips_fast.h"
 #include "win.h"
 
 void PinToBigCores(const char* helper);  // main.cpp
@@ -1205,11 +1207,13 @@ void GpuFrame(IDirect3DDevice9* dev, uint64_t frame);
 // The player's own pause (Space) is bit 4, an open panel bit 8. The touch overlay offers the way back from the first.
 std::atomic<bool> g_player_paused{false};
 bool PlayerPaused() { return g_player_paused.load(std::memory_order_relaxed); }
+static bool g_world_stands = false;  // paused or a full-screen panel; Present's thread only
 static void PauseDiag() {
     static const bool on = SettingInt("profile", 0) != 0;
     auto next = [](uint32_t p, uint32_t off) { return p ? R32(p + off) : 0u; };
     const uint32_t in = next(next(next(0x00ee47c0u, 0), 0), 0x10);
     g_player_paused.store(in && (R8(in + 0x4f0) & 12) == 4, std::memory_order_relaxed);
+    g_world_stands = in && (R8(in + 0x4f0) & 12);
     if (!in || !on) return;
     static uint32_t last = 0;
     static auto changed = std::chrono::steady_clock::now(), logged = changed;
@@ -1245,21 +1249,27 @@ M(IDirect3DDevice9, Present) {
     static auto work_start = std::chrono::steady_clock::now();
     const int64_t work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - work_start).count();
     PerfHintFrame(work_ns);
-    {  // hitches (level loads): wall and CPU time of every frame over 200 ms
-        static double last_cpu = 0;
-        timespec ts{};
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-        const double cpu = double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) / 1e6;
-        if (work_ns > 200000000) Log("slow frame %llu: %.0f ms, %.0f ms of CPU", (unsigned long long)frame, double(work_ns) / 1e6, cpu - last_cpu);
-        last_cpu = cpu;
-        PerfSlowFrame(frame, work_ns > 200000000);
+    {  // hitches (level loads): wall, CPU time and page faults of every frame over 200 ms
+        static rusage last{};
+        rusage u{};
+        getrusage(RUSAGE_THREAD, &u);
+        auto ms = [](const timeval& t) { return double(t.tv_sec) * 1e3 + double(t.tv_usec) / 1e3; };
+        const double user = ms(u.ru_utime) - ms(last.ru_utime), sys = ms(u.ru_stime) - ms(last.ru_stime);
+        if (work_ns > 200000000)
+            Log("slow frame %llu: %.0f ms, %.0f ms of CPU (user %.0f, system %.0f), page faults %ld minor %ld major",
+                (unsigned long long)frame, double(work_ns) / 1e6, user + sys, user, sys, u.ru_minflt - last.ru_minflt,
+                u.ru_majflt - last.ru_majflt);
+        last = u;
+        PerfSlowFrame(frame, double(work_ns) / 1e6);
     }
     // fps_limit (witcherre.ini, the settings panel's presets; 60 on Android when unset, 0 = none): frames are paced to
     // at most that rate, which keeps a phone cooler (and its clocks up longer).
     {
         const int live = g_fps_limit.load(std::memory_order_relaxed);
         static const int saved = SettingInt("fps_limit", native::kDefaultFpsLimit);
-        const int limit = live >= 0 ? live : saved;
+        int limit = live >= 0 ? live : saved;
+        // A standing world needs no more than 30 frames a second (touch devices; desktop benchmarks run behind the pause).
+        if (TouchMode() && g_world_stands && (limit <= 0 || limit > 30)) limit = 30;
         static auto next = std::chrono::steady_clock::now();
         if (limit > 0) {
             auto now = std::chrono::steady_clock::now();
@@ -1876,7 +1886,7 @@ void PsChanged(uint32_t handle) {
     for (uint32_t h : g_slow_handles) g_cur_ps_slow |= h == handle;  // normally one entry; this runs on every shader change
 }
 std::string g_rt_skip;  // re-read from rt_skip.txt every 5 s: passes can be switched off in a running level
-bool GpuProfileOn();
+bool GpuProfileFull();
 bool g_gpu_capturing = false;
 uint32_t g_gpu_draws = 0;
 bool RtStatsOn() { static const bool on = SettingInt("rt_stats", 0) != 0; return on; }
@@ -1896,7 +1906,7 @@ void RtTrack(uint32_t index, IDirect3DSurface9* s) {
         }
     }
     RtClassify();
-    if (!RtStatsOn() && !GpuProfileOn()) return;
+    if (!RtStatsOn() && !GpuProfileFull()) return;
     char b[48] = "null";
     if (s && SUCCEEDED(s->GetDesc(&d))) snprintf(b, sizeof b, "%ux%u", d.Width, d.Height);
     g_rt_key = b;
@@ -2151,7 +2161,18 @@ std::vector<GpuStamp> g_gpu_stamps;
 IDirect3DQuery9* g_gpu_freq = nullptr;
 uint64_t g_gpu_frame = 0, g_gpu_collect_at = 0;
 std::string g_gpu_label = "frame start";
-bool GpuProfileOn() { static const bool on = SettingInt("gpu_profile", 0) != 0; return on; }
+// gpu_profile = 2 (Android default) logs only the frame's total, every 10 s: with the perf lines it tells reports whether
+// the GPU is what limits the frame rate.
+int GpuProfileMode() {
+#ifdef __ANDROID__
+    static const int mode = SettingInt("gpu_profile", 2);
+#else
+    static const int mode = SettingInt("gpu_profile", 0);
+#endif
+    return mode;
+}
+bool GpuProfileFull() { return GpuProfileMode() == 1; }
+bool GpuProfileOn() { return GpuProfileMode() != 0; }
 // Drill-down: once a pass took over 200 ms, later captures put a timestamp before every draw of passes with that
 // target (up to 4096 a frame) and log the slowest draws with their shaders: the way to find a shader that stalls the
 // GPU for seconds (then dropped with skip_ps = <hash>).
@@ -2177,24 +2198,31 @@ void GpuStampNow(IDirect3DDevice9* dev, const std::string& next_label) {
     g_gpu_draws = 0;
 }
 void GpuMark(IDirect3DDevice9* dev, uint32_t index) {
-    if (!g_gpu_capturing || index != 0) return;
+    if (!g_gpu_capturing || index != 0 || !GpuProfileFull()) return;
     GpuStampNow(dev, g_rt_key);
 }
 // Called from Present: starts a capture now and then, closes the frame being captured, collects finished ones.
 void GpuFrame(IDirect3DDevice9* dev, uint64_t frame) {
-    if (!GpuProfileOn()) return;
+    static bool failed = false;  // the report sample met a driver without usable timestamps: not tried again
+    if (!GpuProfileOn() || failed) return;
     static auto last = std::chrono::steady_clock::now();
     if (g_gpu_capturing) {
         GpuStampNow(dev, "after present");
         g_gpu_capturing = false;
         g_gpu_collect_at = frame + 3;
     } else if (g_gpu_collect_at && frame >= g_gpu_collect_at) {
+        // The report sample does not wait for a GPU that is behind (the full profile below does, up to 200 ms).
+        if (!GpuProfileFull()) {
+            const bool ready = g_gpu_stamps.size() > 1 && g_gpu_stamps.back().q->GetData(nullptr, 0, D3DGETDATA_FLUSH) == S_OK;
+            if (!ready && g_gpu_stamps.size() > 1 && frame < g_gpu_collect_at + 60) return;
+            failed = !ready;
+        }
         std::vector<uint64_t> t(g_gpu_stamps.size(), 0);
         uint64_t freq = 0;
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-        bool ok = true;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(failed ? 0 : 200);
+        bool ok = !failed;
         while (g_gpu_freq->GetData(&freq, sizeof freq, D3DGETDATA_FLUSH) == S_FALSE && std::chrono::steady_clock::now() < deadline) {}
-        for (size_t k = 0; k < g_gpu_stamps.size(); ++k)
+        for (size_t k = 0; ok && k < g_gpu_stamps.size(); ++k)
             while (true) {
                 HRESULT r = g_gpu_stamps[k].q->GetData(&t[k], sizeof t[k], D3DGETDATA_FLUSH);
                 if (r == S_OK) break;
@@ -2207,6 +2235,7 @@ void GpuFrame(IDirect3DDevice9* dev, uint64_t frame) {
             double total = double(t.back() - t.front()) * 1000.0 / double(freq);
             std::sort(pass.rbegin(), pass.rend());
             Log("gpu: frame %llu, %.1f ms on the GPU, %zu passes", (unsigned long long)g_gpu_frame, total, pass.size());
+            if (!GpuProfileFull()) pass.clear();
             size_t shown = 0;
             for (size_t k = 0; k < pass.size() && shown < 12; ++k) {
                 const GpuStamp& st = g_gpu_stamps[pass[k].second];
@@ -2237,7 +2266,7 @@ void GpuFrame(IDirect3DDevice9* dev, uint64_t frame) {
         for (auto& st : g_gpu_stamps) st.q->Release();
         g_gpu_stamps.clear();
         g_gpu_collect_at = 0;
-    } else if (!g_gpu_collect_at && std::chrono::steady_clock::now() - last > std::chrono::seconds(5)) {
+    } else if (!g_gpu_collect_at && std::chrono::steady_clock::now() - last > std::chrono::seconds(GpuProfileFull() ? 5 : 10)) {
         last = std::chrono::steady_clock::now();
         if (!g_gpu_freq && FAILED(dev->CreateQuery(D3DQUERYTYPE_TIMESTAMPFREQ, &g_gpu_freq))) return;
         g_gpu_freq->Issue(D3DISSUE_END);
@@ -2352,6 +2381,7 @@ void ApiLog(uint64_t frame) {
     if (mode == 2) { g_api_trace = true; g_trace_draws = 0; }
 }
 
+void ProfileThisThread();  // profiler.cpp, cpu_profile = 3
 namespace {
 
 #include "d3d9_queue.inc"
@@ -2449,17 +2479,25 @@ bool CopiesDxtBlocks(const uint8_t* file, uint32_t size) {
     for (uint32_t s = width > height ? width : height; s > 1; s >>= 1) ++full;
     return mips >= full;  // missing levels are filtered from the decoded ones, as before
 }
-// A DXT5 file with its top level only -> the same file with every level, on the guest heap (0 = not such a file).
-uint32_t WithMips(uint32_t data, uint32_t size, uint32_t* new_size) {
+// A DXT5 file with its top level only -> the same file with every level as D3DX would filter them, on the guest heap
+// (0 = not such a file). `cw`: the x87 control word D3DX would run with.
+uint32_t WithMips(uint32_t data, uint32_t size, uint32_t* new_size, uint16_t cw) {
     uint32_t h[32];
-    if (size < sizeof h) return 0;
+    if (size < sizeof h || (!g_decode_dxt && !(cw >> 8 & 3))) return 0;  // single precision rounds differently: D3DX does those
     memcpy(h, Ptr<uint8_t>(data), sizeof h);
     const uint32_t height = h[3], width = h[4];
     if (h[0] != MAKEFOURCC('D', 'D', 'S', ' ') || h[28] || h[21] != MAKEFOURCC('D', 'X', 'T', '5') || h[7] > 1) return 0;
     if (width < 4 || height < 4 || width > 4096 || height > 4096 || (width & (width - 1)) || (height & (height - 1))) return 0;
     if (size - sizeof h < width * height) return 0;
     std::vector<uint8_t> tail;
-    dxt_mips::Build(Ptr<uint8_t>(data) + sizeof h, width, height, tail);
+    if (g_decode_dxt) {  // no BC on this GPU: the quicker approximate builder
+        dxt_mips_fast::Build(Ptr<uint8_t>(data) + sizeof h, width, height, tail);
+    } else {
+        float weight[3], winv[3];  // d3dx9_35's perceptual colour weights and their inverses
+        memcpy(weight, Ptr<uint8_t>(0x1036ae44), sizeof weight);
+        memcpy(winv, Ptr<uint8_t>(0x1036ae54), sizeof winv);
+        if (!dxt_mips::Build(Ptr<uint8_t>(data) + sizeof h, width, height, weight, winv, tail)) return 0;
+    }
     uint32_t levels = 1;
     for (uint32_t s = width > height ? width : height; s > 1; s >>= 1) ++levels;
     h[2] |= 0x20000;    // DDSD_MIPMAPCOUNT
@@ -2472,6 +2510,46 @@ uint32_t WithMips(uint32_t data, uint32_t size, uint32_t* new_size) {
     memcpy(Ptr<uint8_t>(out) + sizeof h, Ptr<uint8_t>(data) + sizeof h, width * height);
     memcpy(Ptr<uint8_t>(out) + sizeof h + width * height, tail.data(), tail.size());
     return out;
+}
+// D3DX does not copy a level under 4 pixels from a DDS but packs it once more: those get the file's blocks.
+void PutSmallLevels(IDirect3DTexture9* t, const uint8_t* dds) {
+    uint32_t h[32];
+    memcpy(h, dds, sizeof h);
+    const TexAdapt* a = AdaptOf(t);
+    if (a && a->decode) return;
+    const uint8_t* blocks = dds + sizeof h;
+    for (uint32_t level = 0, w = h[4], hg = h[3]; level < h[7]; ++level) {
+        const uint32_t row = (w + 3) / 4 * 16, rows = (hg + 3) / 4;
+        D3DLOCKED_RECT lr;
+        if ((w < 4 || hg < 4) && SUCCEEDED(t->LockRect(level - (a ? a->skip : 0), &lr, nullptr, 0))) {
+            for (uint32_t r = 0; r < rows; ++r) memcpy(static_cast<uint8_t*>(lr.pBits) + r * lr.Pitch, blocks + r * row, row);
+            t->UnlockRect(level - (a ? a->skip : 0));
+        }
+        blocks += row * rows;
+        w = w > 1 ? w / 2 : 1, hg = hg > 1 ? hg / 2 : 1;
+    }
+}
+// WITCHERRE_MATH_CHECK: D3DX filters the levels itself too and every byte of the two textures is compared.
+void CompareTextures(IDirect3DTexture9* a, IDirect3DTexture9* b) {
+    static unsigned textures = 0, levels = 0, differ = 0;
+    const DWORD n = a->GetLevelCount();
+    bool same = n == b->GetLevelCount();
+    for (DWORD i = 0; same && i < n; ++i, ++levels) {
+        D3DSURFACE_DESC d;
+        D3DLOCKED_RECT x, y;
+        if (FAILED(a->GetLevelDesc(i, &d)) || FAILED(a->LockRect(i, &x, nullptr, D3DLOCK_READONLY))) return;
+        if (FAILED(b->LockRect(i, &y, nullptr, D3DLOCK_READONLY))) return void(a->UnlockRect(i));
+        const bool dxt = IsDxt(d.Format);
+        const UINT rows = dxt ? (d.Height + 3) / 4 : d.Height;
+        const UINT bytes = dxt ? (d.Width + 3) / 4 * BlockBytes(d.Format) : d.Width * BlockBytes(d.Format);
+        for (UINT r = 0; same && r < rows; ++r)
+            same = !memcmp(static_cast<uint8_t*>(x.pBits) + r * x.Pitch, static_cast<uint8_t*>(y.pBits) + r * y.Pitch, bytes);
+        if (!same) Log("mips check: level %lu of %ux%u differs", i, d.Width, d.Height);
+        a->UnlockRect(i), b->UnlockRect(i);
+    }
+    ++textures;
+    differ += !same;
+    Log("mips check: %u textures, %u levels, %u differ", textures, levels, differ);
 }
 // May this file (one that passed CopiesDxtBlocks) be held as ASTC? DXT1 always, DXT5 while its alpha stays close.
 bool FitsAstc(const uint8_t* file, uint32_t size) {
@@ -2493,13 +2571,33 @@ extern "C" void __wrap_f_101f1875(Ctx* c) {
     const bool outer = t_dxt_surfaces;
     const uint32_t args = c->esp + 4, data = R32(args + 4), size = R32(args + 8);
     uint32_t full = 0, full_size = 0;
-    if (g_decode_dxt && defaults && format == 0xfffffffdu && R32(args + 40) == 0xffffffffu) full = WithMips(data, size, &full_size);
+    // every size and the mip filter DEFAULT, managed pool, no colour key
+    if (defaults && format == 0xfffffffdu && R32(args + 40) == 0xffffffffu &&
+        (g_decode_dxt || (R32(args + 32) == D3DPOOL_MANAGED && !R32(args + 44))))
+        full = WithMips(data, size, &full_size, c->fpu_cw);
+    static const bool check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
+    uint32_t original = 0;  // the texture D3DX makes of the file as it is
+    if (check && full && !g_decode_dxt && R32(args + 56)) {
+        uint32_t saved[16];  // the return address and the arguments: the callee may write over them
+        const uint32_t esp = c->esp, out = HeapAlloc(4);
+        memcpy(saved, Ptr<uint8_t>(esp), sizeof saved);
+        W32(out, 0);
+        W32(args + 56, out);
+        __real_f_101f1875(c);
+        original = R32(out);
+        c->esp = esp;
+        memcpy(Ptr<uint8_t>(esp), saved, sizeof saved);
+        HeapFree(out);
+    }
+    const uint32_t result = R32(args + 56);
     if (full) W32(args + 4, full), W32(args + 8, full_size);
     t_dxt_surfaces = g_decode_dxt && defaults && format == 0xfffffffdu &&  // D3DFMT_FROM_FILE
                      CopiesDxtBlocks(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
     const bool outer_astc = t_astc;
     t_astc = g_astc && t_dxt_surfaces && FitsAstc(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
     __real_f_101f1875(c);
+    if (full && !g_decode_dxt && int32_t(c->eax) >= 0) PutSmallLevels(Host<IDirect3DTexture9>(R32(result)), Ptr<uint8_t>(full));
+    if (original && R32(result)) CompareTextures(Host<IDirect3DTexture9>(original), Host<IDirect3DTexture9>(R32(result)));
     t_dxt_surfaces = outer;
     t_astc = outer_astc;
     t_surfaces.clear();

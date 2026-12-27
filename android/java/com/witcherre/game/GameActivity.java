@@ -5,8 +5,11 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.util.TypedValue;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -167,8 +170,12 @@ public class GameActivity extends SDLActivity {
         pickRefreshRate();
         // On-screen controls above SDL's surface; they feed SDL keyboard and mouse input.
         controls = new TouchControls(this);
+        addPart(controls.stickBase);
+        addPart(controls.stickKnob);
         addContentView(controls, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addPart(controls.perfView);
+        addPart(controls.gamepad.pointer);
         // The author's credit: on start, and small in a corner for the whole game (it lets touches through).
         Toast.makeText(this, SetupActivity.CREDIT, Toast.LENGTH_LONG).show();
         TextView mark = new TextView(this);
@@ -183,6 +190,22 @@ public class GameActivity extends SDLActivity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         addContentView(mark, lp);
+    }
+
+    /** A small view of the controls: it sizes and moves itself from the top left corner. */
+    private void addPart(View part) {
+        addContentView(part, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+    }
+
+    // A gamepad goes to the controls before SDL, whose joystick handling the game never reads.
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        return controls != null && controls.gamepad.key(e) || super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        return controls != null && controls.gamepad.motion(e) || super.dispatchGenericMotionEvent(e);
     }
 
     @Override

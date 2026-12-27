@@ -176,11 +176,12 @@ std::string GuestFormatWide(const char* fmt, uint32_t args) { return Format(fmt,
 int GuestScan(const char* str, FILE* f, const char* fmt, uint32_t args, bool secure) {
     int assigned = 0;
     const char* s = str;
+    int from_file = 0;  // characters taken from f, for %n
     for (const char* p = fmt; *p;) {
         if (isspace((unsigned char)*p)) {
             if (f) {
                 int ch;
-                while ((ch = getc(f)) != EOF && isspace(ch)) {}
+                while ((ch = getc(f)) != EOF && isspace(ch)) ++from_file;
                 if (ch != EOF) ungetc(ch, f);
             } else {
                 while (isspace((unsigned char)*s)) ++s;
@@ -196,6 +197,7 @@ int GuestScan(const char* str, FILE* f, const char* fmt, uint32_t args, bool sec
                     if (ch != EOF) ungetc(ch, f);
                     break;
                 }
+                ++from_file;
             } else {
                 if (*s != *p) break;
                 ++s;
@@ -227,6 +229,17 @@ int GuestScan(const char* str, FILE* f, const char* fmt, uint32_t args, bool sec
             Log("scanf: wide conversion %s not supported", spec.c_str());
             break;
         }
+        // %n counts from the start of the whole format; the one-conversion host scans below would report 0.
+        if (conv == 'n') {
+            if (!suppress) {
+                const uint32_t target = R32(args);
+                const int n = f ? from_file : int(s - str);
+                args += 4;
+                if (len == "h") W16(target, uint16_t(n));
+                else W32(target, uint32_t(n));
+            }
+            continue;
+        }
         spec = "%" + spec.substr(1);
         // Host sscanf on one conversion; %n reports how far it read.
         int consumed = -1, r;
@@ -248,7 +261,8 @@ int GuestScan(const char* str, FILE* f, const char* fmt, uint32_t args, bool sec
             if (r == 1) ++assigned;
         }
         if (consumed < 0) break;
-        if (!f) s += consumed;
+        if (f) from_file += consumed;
+        else s += consumed;
     }
     if (assigned) return assigned;
     return (f ? feof(f) != 0 : !*str) ? -1 : 0;
@@ -382,7 +396,7 @@ uint32_t OpenGuestFile(const char* name, const char* mode) {
         return 0;
     }
     if (strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
-    const std::string host = HostPath(name);
+    const std::string host = flags == O_RDONLY ? HostReadPath(name) : HostPath(name);
     int fd = open(host.c_str(), flags, 0666);
     if (flags != O_RDONLY) SaveFileLog("write", host, fd >= 0);
     if (fd < 0) {
@@ -429,6 +443,34 @@ void CiBinary(Ctx* c, double (*f)(double, double)) {
 
 }  // namespace
 
+// strtok with its place kept per thread; a set of one or two characters is scanned without building a table.
+uint32_t StrTok(uint32_t s, const char* delim) {
+    if (!s) s = tl_strtok;
+    if (!s) return 0;
+    const char a = delim[0], b = a ? delim[1] : 0;
+    const bool few = a && (!b || !delim[2]);
+    auto in = [a, b](char ch) { return ch && (ch == a || ch == b); };
+    const char* p = Str(s);
+    if (few) while (in(*p)) ++p;
+    else p += strspn(p, delim);
+    s += uint32_t(p - Str(s));
+    if (!*p) {
+        tl_strtok = 0;
+        return 0;
+    }
+    const char* q = p;
+    if (few) while (*q && !in(*q)) ++q;
+    else q += strcspn(q, delim);
+    const uint32_t e = s + uint32_t(q - p);
+    if (R8(e)) {
+        W8(e, 0);
+        tl_strtok = e + 1;
+    } else {
+        tl_strtok = 0;
+    }
+    return s;
+}
+
 uint32_t WriteTm(const struct tm& t) {
     if (!g_tm) g_tm = HeapAlloc(36);
     int32_t v[9] = {t.tm_sec, t.tm_min, t.tm_hour, t.tm_mday, t.tm_mon, t.tm_year, t.tm_wday, t.tm_yday, t.tm_isdst};
@@ -472,29 +514,7 @@ C(strnlen) { Return(c, uint32_t(strnlen(Str(Arg(c, 0)), Arg(c, 1)))); }
 C(strcpy_s) { ReturnS(c, crt::StrcpyS(Str(Arg(c, 0)), Arg(c, 1), Str(Arg(c, 2)))); }
 C(strcat_s) { ReturnS(c, crt::StrcatS(Str(Arg(c, 0)), Arg(c, 1), Str(Arg(c, 2)))); }
 C(strncpy_s) { ReturnS(c, crt::StrncpyS(Str(Arg(c, 0)), Arg(c, 1), Str(Arg(c, 2)), Arg(c, 3))); }
-C(strtok) {
-    uint32_t s = Arg(c, 0);
-    const char* delim = Str(Arg(c, 1));
-    if (!s) s = tl_strtok;
-    if (!s) {
-        Return(c, 0);
-        return;
-    }
-    s += uint32_t(strspn(Str(s), delim));
-    if (!R8(s)) {
-        tl_strtok = 0;
-        Return(c, 0);
-        return;
-    }
-    uint32_t e = s + uint32_t(strcspn(Str(s), delim));
-    if (R8(e)) {
-        W8(e, 0);
-        tl_strtok = e + 1;
-    } else {
-        tl_strtok = 0;
-    }
-    Return(c, s);
-}
+C(strtok) { Return(c, StrTok(Arg(c, 0), Str(Arg(c, 1)))); }
 C(_strupr) {
     for (char* p = Str(Arg(c, 0)); *p; ++p) *p = char(toupper((unsigned char)*p));
     Return(c, Arg(c, 0));
@@ -733,7 +753,7 @@ C(fputc) {
 
 void StatTo64(Ctx* c, const std::string& guest_path, uint32_t b) {
     struct stat st;
-    if (stat(HostPath(guest_path.c_str()).c_str(), &st) != 0) {
+    if (stat(HostReadPath(guest_path.c_str()).c_str(), &st) != 0) {
         Errno() = 2;
         Return(c, 0xffffffffu);
         return;
@@ -1198,7 +1218,7 @@ void WriteStat64i32(uint32_t b, const struct stat& st) {
 }
 void StatCommon(Ctx* c, const std::string& guest_path) {
     struct stat st;
-    if (stat(HostPath(guest_path.c_str()).c_str(), &st) != 0) {
+    if (stat(HostReadPath(guest_path.c_str()).c_str(), &st) != 0) {
         Errno() = 2;
         Return(c, 0xffffffffu);
         return;

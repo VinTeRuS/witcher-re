@@ -431,6 +431,7 @@ void QReplayUnlock(Ctx* c) {
 }
 
 void QWorker() {
+    ProfileThisThread();
     g_q_worker.store(ThreadSelf());
     ::PinToBigCores("d3d-queue");
     PerfHintAddThread(int(gettid()));  // every frame waits for it

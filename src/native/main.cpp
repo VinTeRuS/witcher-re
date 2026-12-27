@@ -339,7 +339,11 @@ void PinDxvkThreads() {
         if (strcmp(name, "dxvk-cs") && strcmp(name, "dxvk-submit") && strcmp(name, "dxvk-queue") && strcmp(name, "dxvk-frame")) continue;
         done.push_back(tid);
         ++found;
-        PinTid(tid, name, kHelperCores);
+        static const bool light = [] { int n = 0; return native::PinLightThreads(native::DeviceCoreMask(kHelperCores, &n)); }();
+        if (light || !strcmp(name, "dxvk-cs"))
+            PinTid(tid, name, kHelperCores);
+        else
+            native::Log("thread %d %s not pinned (two fast cores)", tid, name);
         native::PerfHintAddThread(tid);
     }
     closedir(d);
@@ -446,6 +450,8 @@ static int RunGame(int argc, char** argv) {
     g_log = fopen("witcher-native.log", "w");
     InstallCrashHandler();
     Log("%s - build %s %s", kCredit, __DATE__, __TIME__);
+    // SetupActivity: folders or files another app created in the data folder (FolderRepair.java).
+    if (const char* s = getenv("WITCHERRE_STORAGE")) Log("storage: %s", s);
     InitGuestMemory();
     if (!PageAlloc(kExtraReserve, kExtraBase)) Fatal("cannot reserve the extra image address range");
     GuestThread* main_thread = AttachThread(0x989680);  // the exe's SizeOfStackReserve
@@ -457,6 +463,13 @@ static int RunGame(int argc, char** argv) {
     }
     InitD3D9Bridge();
     setenv("DXVK_WSI_DRIVER", "SDL2", 0);  // DXVK native: the HWNDs we pass are SDL windows
+    {  // the cores, for reports: which the port calls fast decides where its threads go (cores.h)
+        const native::Cores cores = native::ReadCores();
+        std::string list;
+        for (int i = 0; i < cores.n; ++i) list += " " + std::to_string(cores.cap[i]) + "@" + std::to_string(cores.freq[i] / 1000);
+        const uint64_t fast = native::CoreMask(cores.rank(), cores.n, 0, cores.from_freq);
+        native::Log("cpu: %d cores, capacity@MHz%s; fast (not little) mask %llx", cores.n, list.c_str(), (unsigned long long)fast);
+    }
     SelectVulkanDriver();
     if (SettingInt("present_stats", 0)) setenv("DXVK_PRESENT_STATS", "1", 0);
     if (std::string hud = Setting("dxvk_hud", ""); !hud.empty()) setenv("DXVK_HUD", hud.c_str(), 1);

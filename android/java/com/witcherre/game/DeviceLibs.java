@@ -29,7 +29,8 @@ final class DeviceLibs {
      * (DXVK 1.10.3) or libdxvk_d3d9_19.so (DXVK 1.9.2) is loaded instead; both are Vulkan 1.1 builds with the soname
      * libdxvk_d3d9.so, so libmain links to whichever is loaded. 1.10 comes first, 1.9 is the fallback after a 1.10 run
      * that crashed before frame 300 (dxvk110_failed, see vulkan_driver.cpp). Not on Adreno, where the bundled Turnip
-     * brings Vulkan 1.3, nor with the user's own driver (PanVK, Turnip) from the launcher.
+     * brings Vulkan 1.3, nor with the user's own driver (PanVK, Turnip) from the launcher. Except Adreno 610 to 619:
+     * DXVK 1.9 there on any driver (2.x draws no character bodies, 1.10 black tiles) until it crashes (dxvk19_failed).
      */
     private static String dxvkLibrary(Context context) {
         java.io.File libs = new java.io.File(context.getApplicationInfo().nativeLibraryDir);
@@ -42,11 +43,26 @@ final class DeviceLibs {
         java.io.File ext = context.getExternalFilesDir(null);
         boolean f110 = forced.equals("110") || forced.equals("1.10");
         boolean f19 = forced.equals("19") || forced.equals("1.9");
+        // vulkan_driver.cpp puts libvulkan_purple.so first on the same GPUs; after a 1.9 crash, the usual choice below
+        boolean a61x = !f110 && !f19 && has19 && gpuModel().matches("Adreno61\\d(\\D.*)?");
+        if (a61x && ext != null) {
+            java.io.File failed = new java.io.File(ext, "dxvk19_failed");
+            if (failed.exists() && !newerThanApk(context, failed)) failed.delete();  // a new version tries again
+            a61x = !failed.exists();
+        }
+        f19 |= a61x;
         // vulkan_driver.cpp leaves dxvk19_auto where ARM's driver is r38 or older (DXVK 2.x draws garbage there)
         boolean oldArm = ext != null && new java.io.File(ext, "dxvk19_auto").exists();
         // DXVK 2.x crashed or got no device here (vulkan_driver.cpp): 1.x, unless 1.9 crashed too or the app is newer
         boolean failed2 = ext != null && newerThanApk(context, new java.io.File(ext, "dxvk2_failed"))
                 && !new java.io.File(ext, "dxvk19_failed").exists();
+        // That crash was on the system driver (one on Turnip writes turnip_failed): with Turnip 2.x stays the choice,
+        // 1.10 and 1.9 draw garbage on Adreno 7xx.
+        String driver = iniValue(context, "vulkan_driver");
+        if (failed2 && !driver.equals("system") && new java.io.File("/dev/kgsl-3d0").exists()
+                && (driver.equals("turnip") || !newerThanApk(context, new java.io.File(ext, "turnip_failed")))) {
+            failed2 = false;
+        }
         if (!f110 && !f19 && !failed2 && !(oldArm && Os.getenv("WITCHERRE_CUSTOM_DRIVER") == null)) {
             // Adreno: Turnip brings Vulkan 1.3, unless it failed on this GPU (Adreno 5xx: Qualcomm's own 1.1 driver only)
             // (a marker from an older APK does not count: the native side tries Turnip again then)
@@ -71,6 +87,16 @@ final class DeviceLibs {
             return "dxvk_d3d9";
         }
         return use110 ? "dxvk_d3d9_110" : "dxvk_d3d9_19";
+    }
+
+    /** The GPU's model from KGSL ("Adreno619v2"), "" where not readable (GpuModel() in vulkan_driver.cpp). */
+    private static String gpuModel() {
+        try (BufferedReader r = new BufferedReader(new FileReader("/sys/class/kgsl/kgsl-3d0/gpu_model"))) {
+            String line = r.readLine();
+            return line == null ? "" : line;
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     private static boolean newerThanApk(Context context, java.io.File marker) {

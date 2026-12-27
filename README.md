@@ -8,15 +8,15 @@ natively on arm64. A small native host replaces Windows, and DXVK draws the game
 
 **No game files are included.** You need your own copy of The Witcher: Enhanced Edition for PC.
 
-> **Status: first beta (0.0.9).** Tested on one phone, a Pixel 6, and only in the prologue. The rest of the game has not
-> been played on a phone yet, so expect bugs.
+> **Status: 0.0.10.** Tested by the author on a Pixel 6, in the prologue. The rest of the game has not been checked on a
+> phone yet, so report what breaks in **Issues** and attach `witcher-native.log`.
 
 ## Requirements
 
 - arm64 phone with Android 10 or newer and Vulkan 1.1
 - About 15 GB of free storage with all languages
 - Tested on Pixel 6 (Mali-G78): about 40 fps at 720p while the phone is cool, 25-30 once it is warm
-- Snapdragon (Adreno): the Turnip driver is bundled, but no such phone has been tested yet
+- Snapdragon (Adreno): the Turnip driver is bundled; players have run the game on such phones, the author has none
 
 ## Install
 
@@ -39,6 +39,8 @@ The folder should look like this:
       System/
       extra/
 
+The `.adv` files of the extra adventures can also lie next to `System` and `Data`; they appear under **New adventures**.
+
 The game starts in English. Its text (10 languages) and voices (9 languages) are changed in the game's own **Options**,
 on the first tab.
 
@@ -56,6 +58,23 @@ on the first tab.
 | Potions | The belt's three quick slots |
 | Dodge | Jumps where the stick points |
 | Map, hero | Tap the minimap or the wolf medallion |
+
+A gamepad works too, in the game and in most menus:
+
+| Button | Action |
+|---|---|
+| RT or A | Attack |
+| X, Y | Fast style, strong style |
+| B | Dodge |
+| LT, hold LB | Cast the sign, choose a sign |
+| Hold RB | Swords and styles |
+| D-pad left, right | Steel sword, silver sword |
+| D-pad down, up | Potions, pause |
+| Select | Map; hold it for the hero's panels and the quick save |
+| L3, R3 | Show items, turn round |
+| Start | Menu |
+
+In menus the d-pad jumps from item to item.
 
 The gear button opens the settings: resolution, FPS limit, texture detail, text size, button size and opacity, camera
 speed, gyro camera, aim help, overheat guard, battery saver, graphics driver and more. Every button can be moved and

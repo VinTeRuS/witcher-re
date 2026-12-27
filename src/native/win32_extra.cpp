@@ -145,7 +145,7 @@ F(GetFileSizeEx) {
 F(GetShortPathNameW) {  // no 8.3 names: the long path is its own short path, as on a volume with them disabled
     std::string p = WideToUtf8(Arg(c, 0));
     struct stat st;
-    if (stat(HostPath(p.c_str()).c_str(), &st) != 0) {
+    if (stat(HostReadPath(p.c_str()).c_str(), &st) != 0) {
         SetLastError(kFileNotFound);
         Return(c, 0, 3);
         return;
@@ -357,7 +357,7 @@ F(SHGetFolderPathAndSubDirW) {  // hwnd, csidl, token, flags, subdir, path
     std::string host = HostPath(path.c_str());
     if (csidl & 0x8000) MakeDirs(host);  // CSIDL_FLAG_CREATE
     struct stat st;
-    if (stat(host.c_str(), &st) != 0) {
+    if (stat(HostReadPath(path.c_str()).c_str(), &st) != 0) {
         Return(c, 0x80070003u, 6);  // ERROR_PATH_NOT_FOUND
         return;
     }
@@ -366,7 +366,7 @@ F(SHGetFolderPathAndSubDirW) {  // hwnd, csidl, token, flags, subdir, path
 }
 F(PathFileExistsW) {
     struct stat st;
-    bool ok = Arg(c, 0) && stat(HostPath(WideToUtf8(Arg(c, 0)).c_str()).c_str(), &st) == 0;
+    bool ok = Arg(c, 0) && stat(HostReadPath(WideToUtf8(Arg(c, 0)).c_str()).c_str(), &st) == 0;
     if (!ok) SetLastError(kFileNotFound);
     Return(c, ok, 1);
 }

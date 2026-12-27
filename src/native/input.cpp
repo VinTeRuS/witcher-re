@@ -603,6 +603,35 @@ void AimAround(Ctx* c, Pick pick) {
 }
 bool PlayerPaused();  // d3d9.cpp
 std::atomic<int> g_text_request{-1};
+// The d-pad in menus (guinav.cpp) works in the GUI's pixels, y from the bottom; Java in the window's.
+static bool GuiSize(int* gw, int* gh) {
+    const uint32_t man = R32(0x00ee47b4);
+    *gw = man ? int(R32(man + 0xa0)) : 0;
+    *gh = man ? int(R32(man + 0xa4)) : 0;
+    return *gw > 0 && *gh > 0;
+}
+void TouchNav(int x, int y, int dir) {
+    int gw, gh, cw = 1, ch = 1;
+    ClientSize(&cw, &ch);
+    if (!g_sdl_window || !GuiSize(&gw, &gh)) return GuiNavRequest(0, 0, dir);  // answered "step" by the pump
+    const uint32_t p = PackPoint(g_sdl_window, x, y);
+    GuiNavRequest(int(p & 0xffff) * gw / cw, gh - 1 - int(p >> 16) * gh / ch, dir);
+}
+// -1 searching, -2 stay on this item, -3 nothing: step; else y << 16 | x in the window.
+int TouchNavResult() {
+    const int64_t a = GuiNavAnswer();
+    int gw, gh, cw = 1, ch = 1;
+    if (a < 0) return int(a);
+    ClientSize(&cw, &ch);
+    if (!g_sdl_window || !GuiSize(&gw, &gh)) return int(kNavStep);
+    int px = 0, py = 0, pw = 1, ph = 1;
+    SDL_GetWindowSize(g_sdl_window, &pw, &ph);
+    int rx, ry, rw, rh;
+    if (PresentRect(&rx, &ry, &rw, &rh) && rw > 0 && rh > 0) px = rx, py = ry, pw = rw, ph = rh;
+    const int cx = int(a & 0xffff) * cw / gw, cy = (gh - 1 - int(a >> 16)) * ch / gh;
+    // the middle of the client pixel: PackPoint rounds down
+    return (py + (cy * 2 + 1) * ph / (ch * 2)) << 16 | (px + (cx * 2 + 1) * pw / (cw * 2));
+}
 // Once per event pump. Soft keyboard: SDL's text input calls have to come from the event thread.
 void PumpTouch() {
     if (TouchMode()) {
@@ -613,6 +642,7 @@ void PumpTouch() {
             g_belt = ReadBelt();
         }
     }
+    GuiNavPump(TouchMode() && !TouchLook());
     int r = g_text_request.exchange(-1);
     if (r == 1) SDL_StartTextInput();
     else if (r == 0) SDL_StopTextInput();
@@ -643,5 +673,7 @@ TOUCH(jint, nativeAim)(JNIEnv*, jclass) { return native::TouchAim(); }
 TOUCH(void, nativeAimHelp)(JNIEnv*, jclass, jboolean on) { native::g_aim_help = on; }
 TOUCH(void, nativeMouse)(JNIEnv*, jclass, jint button, jboolean down) { native::TouchButton(button, down); }
 TOUCH(void, nativePoint)(JNIEnv*, jclass, jint x, jint y) { native::TouchPoint(x, y); }
+TOUCH(void, nativeNav)(JNIEnv*, jclass, jint x, jint y, jint dir) { native::TouchNav(x, y, dir); }
+TOUCH(jint, nativeNavResult)(JNIEnv*, jclass) { return native::TouchNavResult(); }
 TOUCH(void, nativeTextInput)(JNIEnv*, jclass, jboolean on) { native::g_text_request = on ? 1 : 0; }
 #endif

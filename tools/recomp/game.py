@@ -20,7 +20,10 @@ GATE_HOOKS = {0x0059c880: "GateRelight", 0x0059d560: "GateAddParts", 0x0059d6a0:
               0x00763550: "GateQuatRotate", 0x005970b0: "GateBoxDistance", 0x007b02c0: "GateDeepestNode",
               0x00765cf0: "GateTriangle", 0x008492e0: "GateUtf8",
               0x00455490: "GateFinishAnimations", 0x0054ff90: "GateSphere",
-              0x00531394: "GateFindByName", 0x0044f750: "GateHasName", 0x0054b150: "GateFindNode"}
+              0x00531394: "GateFindByName", 0x0044f750: "GateHasName", 0x0054b150: "GateFindNode",
+              0x00770f80: "GateCorridor", 0x00454290: "GateAnimTags",
+              0x007aac40: "GateBoxQuery", 0x005540f0: "GateParticlePush",
+              0x0090dd30: "GateWalkObjects", 0x007a3dd0: "GateOriginTrack"}
 # The game's operator new puts a one-byte tag in front of blocks over 256 bytes and returns dlmalloc's block + 1, so
 # every such object is misaligned: each integer access to it costs a fence (or a fault) on arm64. The tag moves to the
 # byte before an 8-aligned block + 8; only operator new and delete (its two users) know the offset.
@@ -55,7 +58,7 @@ UNALIGNED = {
     0x00756cf0, 0x00756d30, 0x00756fd0, 0x00757020, 0x00757100, 0x00757880, 0x00757900, 0x00757c50, 0x00757e70,
     0x00757fa0, 0x007581b0, 0x00758380, 0x00769d50, 0x0076c550, 0x007982d0, 0x0079ef50, 0x007bc2e0, 0x007fc820,
     0x00814da0, 0x00815160, 0x008152c0, 0x0081efa0, 0x0081f010, 0x0081ffe0, 0x00820030, 0x00820580, 0x00820690,
-    0x00821820, 0x00821a40, 0x008229f0, 0x00844f10, 0x00849f00, 0x0084bf70, 0x008cc6d0, 0x008f0380, 0x008f4b00,
+    0x00820e80, 0x00820f20, 0x00821820, 0x00821a40, 0x008226e0, 0x008229f0, 0x00844f10, 0x00849f00, 0x0084bf70, 0x008cc6d0, 0x008f0380, 0x008f4b00,
     0x008fdbd0, 0x00913b40, 0x00928ec0, 0x0094c450, 0x009eb1f0, 0x00a18e00, 0x00a5d130, 0x00a5d420, 0x00a5d540,
     0x00a5d590, 0x00a5d620, 0x00a5d720, 0x00a5d770, 0x00a5d7c0, 0x00a61540, 0x00a651e0, 0x00a65b20, 0x00a65d80,
     0x00a664c0, 0x00a66530, 0x00a665c0, 0x00a66730, 0x00a667d0, 0x00a66980, 0x00a66a00, 0x00a66a70, 0x00a66bc0,

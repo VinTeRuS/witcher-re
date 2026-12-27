@@ -66,6 +66,7 @@ std::vector<std::unique_ptr<Buffer>> g_buffers;  // index 0 unused (the IDirectS
 uint32_t g_vtable_ds = 0, g_vtable_buf = 0, g_vtable_notify = 0, g_vtable_3dl = 0, g_vtable_3db = 0, g_listener3d = 0;
 SDL_AudioDeviceID g_device = 0;
 int g_out_rate = 48000;
+std::atomic<uint32_t> g_mixed_at{0};  // SDL_GetTicks of the last mixer callback
 
 Buffer* Buf(uint32_t guest) {
     uint32_t i = R32(guest + 4);
@@ -98,6 +99,7 @@ void Mix(void*, Uint8* stream, int len) {
     int frames = len / int(2 * sizeof(float));
     float* out = reinterpret_cast<float*>(stream);
     memset(out, 0, size_t(len));
+    g_mixed_at = SDL_GetTicks();
     std::lock_guard<std::mutex> lock(g_mix_mutex);
     for (auto& bp : g_buffers) {
         Buffer* b = bp.get();
@@ -287,6 +289,11 @@ M(GetCurrentPosition) {
     Buffer* b = Buf(Arg(c, 0));
     uint32_t play = 0, write = 0;
     if (b && b->bytes) {
+        // For reports from phones: the game polls while the output stands (all cursors freeze), app paused or not.
+        static std::atomic<uint32_t> reported{0};
+        const uint32_t mixed = g_mixed_at, stood = SDL_GetTicks() - mixed;
+        if (mixed && stood > 2000 && reported.exchange(mixed) != mixed)
+            Log("dsound: no mixer callback for %u ms, device status %d", stood, int(SDL_GetAudioDeviceStatus(g_device)));
         std::lock_guard<std::mutex> lock(g_mix_mutex);
         uint32_t frame_bytes = b->channels * (b->bits / 8);
         play = uint32_t(b->pos) / frame_bytes * frame_bytes;

@@ -104,6 +104,11 @@ void Seed() {
     user["textlanguage"] = sz(text.c_str());
     user["voicelanguage"] = sz(voice.c_str());
     Load();
+    // For reports from phones: the game's own options that change what is heard and how often actors are animated.
+    std::string options;
+    for (const char* name : {"disablesound", "mastervolume", "sfxvolume", "voicesvolume", "eaxenabled", "charactervisibility"})
+        if (auto it = user.find(name); it != user.end()) options += std::string(" ") + name + "=" + it->second.data.c_str();
+    Log("game options:%s", options.empty() ? " none saved yet" : options.c_str());
     // The port's "Resolution" setting is the game's video mode: it matches the client area (user32.cpp InitClientSize).
     if (TouchMode()) {
         int w = 0, h = 0;

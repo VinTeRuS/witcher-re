@@ -72,6 +72,10 @@ inline int ReadCpu(int cpu, const char* file) {
     return v;
 }
 
+// Whether the light DXVK threads (submit, queue, frame) are pinned to the non-little cores (CoreMask at 0 %). With two
+// of those (2x A78 + 6x A55) the main thread, d3d-queue and dxvk-cs already fill them: the rest is the scheduler's.
+inline bool PinLightThreads(uint64_t fast) { return __builtin_popcountll(fast) > 2; }
+
 struct Cores {
     int cap[64] = {}, freq[64] = {}, n = 0;
     bool from_freq = true;  // capacities all equal or missing (some kernels report 1024 everywhere): ask the frequencies

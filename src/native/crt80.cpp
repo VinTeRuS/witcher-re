@@ -712,7 +712,10 @@ void Open(Ctx* c, const std::string& host) {
     }
     ReturnResult(c, fd);
 }
-C(_wopen) { Open(c, Host(Arg(c, 0))); }
+C(_wopen) {
+    const bool read = !(Arg(c, 1) & (3 | 0x100 | 0x200));  // not writing, _O_CREAT or _O_TRUNC
+    Open(c, read ? HostReadPath(WideToUtf8(Arg(c, 0)).c_str()) : Host(Arg(c, 0)));
+}
 // The standard descriptors stay open: they are the host's own.
 C(_close) {
     int fd = int(Arg(c, 0));

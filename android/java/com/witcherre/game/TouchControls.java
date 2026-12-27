@@ -26,6 +26,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
+import android.view.ViewGroup;
 
 import org.libsdl.app.SDLActivity;
 
@@ -35,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Touch controls over SDL's surface. While the game shows a cursor (menus, inventory, dialogue) the overlay lets every
@@ -48,6 +50,8 @@ public class TouchControls extends View implements SensorEventListener {
     static native boolean nativePaused();            // the player's own pause (Space), which shows a cursor
     static native void nativeMouse(int button, boolean down);  // 1 left, 2 right, where the cursor is
     static native void nativePoint(int x, int y);    // puts the cursor at window pixels
+    static native void nativeNav(int x, int y, int dir);  // from there to the next item: 0 left, 1 right, 2 up, 3 down
+    static native int nativeNavResult();             // -1 searching, -2 stay, -3 step, else y << 16 | x
     static native void nativeCameraDrag(int dx, int dy);  // mouse movement
     static native int nativeAim();                   // 0 nothing, 1 enemy, 2 attack now continues the combo, 3 a blow runs
     static native int nativeSigns();                 // how many signs Geralt knows, -1 unknown
@@ -82,13 +86,14 @@ public class TouchControls extends View implements SensorEventListener {
      * A round button: key or mouse button, placed from the right / left edge and the bottom / top edge (dp). `name`
      * (English part of the label) is the key of its saved layout; the editor stores fractions of the view.
      */
-    private static final class Button {
+    static final class Button {
         final String name, label, icon;  // label "English|Русский|Українська"
         final int key, mouse, ctx;
         final boolean right, bottom;
         final float dx, dy, sizeDp;
         float customX = -1, customY = -1, size = 1;
         float cx, cy, r;
+        String badge;  // the pad's button for it
         int pointer = -1;
         long downAt;
 
@@ -115,7 +120,7 @@ public class TouchControls extends View implements SensorEventListener {
 
     // Right thumb: ATTACK in the corner; sign, the two wheels and dodge on an arc around it. Top (between the HUD's corners): the game menu, the gear, pause, items, map, MORE. MORE
     // opens a second row.
-    private final Button[] buttons = {
+    final Button[] buttons = {
         new Button("Attack|Удар|Удар", "attack", 0, MOUSE_L, true, 78, true, 78, 42, MAIN),
         new Button("Sign|Знак|Знак", "sign", 0, MOUSE_R, true, 178, true, 62, 29, MAIN),
         new Button("Wheel|Знаки|Знаки", "wheel", K_WHEEL, 0, true, 149, true, 149, 27, MAIN),
@@ -136,20 +141,28 @@ public class TouchControls extends View implements SensorEventListener {
     };
 
     // The wheels, clockwise from the top: hold and slide to an entry, or tap the button and then an entry.
-    private static final String[] SIGNS = {"Aard|Аард|Аард", "Quen|Квен|Квен", "Yrden|Ирден|Ірден", "Igni|Игни|Ігні",
+    static final String[] SIGNS = {"Aard|Аард|Аард", "Quen|Квен|Квен", "Yrden|Ирден|Ірден", "Igni|Игни|Ігні",
             "Axii|Аксий|Аксій"};  // keys 1 - 5
-    private static final String[] BELT = {"Slot 1|Слот 1|Слот 1", "Slot 2|Слот 2|Слот 2", "Slot 3|Слот 3|Слот 3"};  // keys 6 - 8
+    static final String[] BELT = {"Slot 1|Слот 1|Слот 1", "Slot 2|Слот 2|Слот 2", "Slot 3|Слот 3|Слот 3"};  // keys 6 - 8
     private static final String[] SIGN_ICONS = {"aard", "quen", "yrden", "igni", "axii"},
             FIGHT_ICONS = {"steel", "silver", "strong", "fast", "group"};
-    private static final String[] FIGHT = {"Steel|Стальной|Сталевий", "Silver|Серебро|Срібло", "Strong|Силовой|Силовий",
+    static final String[] FIGHT = {"Steel|Стальной|Сталевий", "Silver|Серебро|Срібло", "Strong|Силовой|Силовий",
             "Fast|Быстрый|Швидкий", "Group|Групповой|Груповий"};
     private static final int[] FIGHT_KEYS = {KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_X,
             KeyEvent.KEYCODE_C};
-    private String[] wheel = SIGNS;
+    // only the pad's: the panels and the quick save
+    static final String[] PANELS = {"Map|Карта|Карта", "Items|Вещи|Речі", "Diary|Дневник|Щоденник", "Hero|Герой|Герой",
+            "Alchemy|Алхимия|Алхімія", "Save|Сохран.|Зберегти"};
+    static final int[] PANEL_KEYS = {KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_I, KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_H,
+            KeyEvent.KEYCODE_L, KeyEvent.KEYCODE_F5};
+    private static final String[] PANEL_ICONS = {"map", "bag", "book", "hero", "flask", "menu"};
+    String[] wheel = SIGNS;
     private static final float WHEEL_R = 86, WHEEL_ITEM = 25;  // dp
-    private boolean wheelOpen, wheelMoved;
-    private int wheelPointer = -1, wheelPick = -1;
-    private float wheelX, wheelY, wheelDownX, wheelDownY;
+    boolean wheelOpen;
+    private boolean wheelMoved;
+    int wheelPointer = -1, wheelPick = -1;
+    float wheelX, wheelY;
+    private float wheelDownX, wheelDownY;
 
     // ---- settings. Labels and names are "English|Русский|Українська". Engine settings go to witcherre.ini (read at
     // start: a restart applies them, except the FPS limit); the others are the overlay's own. ----
@@ -273,20 +286,24 @@ public class TouchControls extends View implements SensorEventListener {
     private static final float HUD_BARS = 0.082f;
     private float topShift;
     private float unit;  // pixels per layout dp: density times the size setting, capped to what the screen holds
-    private float opacity = 1f, scale = 1f, camGain = LOOK_GAIN;
-    private boolean vibrate = true, showFps, invertY, showLabels = true, stickFixed, holdCombo, hideWithPad, dot;
-    private boolean comboLit, helpOpen;
-    private int aim;
+    private float opacity = 1f, scale = 1f;
+    float camGain = LOOK_GAIN;
+    boolean invertY;
+    private boolean vibrate = true, showFps, showLabels = true, stickFixed, holdCombo, hideWithPad, dot;
+    boolean helpOpen;
+    private boolean comboLit;
+    int aim;
     private int helpPointer = -1;
     private final RectF helpRect = new RectF();
-    private boolean panelOpen, restartNeeded, moreOpen, rightTap;  // rightTap: the next touch is a right click
+    boolean panelOpen;
+    private boolean restartNeeded, moreOpen, rightTap;  // rightTap: the next touch is a right click
     private final RectF gearRect = new RectF(), panel = new RectF(), closeRect = new RectF(), restartRect = new RectF(),
             logsRect = new RectF(), supportRect = new RectF(), layoutRect = new RectF();
     private final RectF[] leftArrows = new RectF[ROWS], rightArrows = new RectF[ROWS];
     private int gearPointer = -1;
 
     // ---- layout editor ----
-    private boolean editing;
+    boolean editing;
     private final RectF doneRect = new RectF(), resetRect = new RectF(), smallerRect = new RectF(), biggerRect = new RectF();
     private Button selected, dragButton;
     private boolean selectedStick, dragStick;
@@ -328,8 +345,8 @@ public class TouchControls extends View implements SensorEventListener {
         return Color.argb(Math.round(Color.alpha(color) * f * opacity), Color.red(color), Color.green(color), Color.blue(color));
     }
 
-    private void buzz() {
-        if (vibrate) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+    void buzz() {
+        if (vibrate && !gamepad.rumble()) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
     // ---- gyroscope: the phone's turn rate moves the camera like a drag, with the same speed and Invert Y ----
@@ -375,20 +392,24 @@ public class TouchControls extends View implements SensorEventListener {
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     // ---- gamepads ----
-    /** A real controller: gamepad buttons and joystick axes, external (phones list fingerprint sensors as gamepads). */
     private boolean padConnected() {
         InputManager im = (InputManager) getContext().getSystemService(Context.INPUT_SERVICE);
         if (im == null) return false;
-        for (int id : im.getInputDeviceIds()) {
-            InputDevice d = im.getInputDevice(id);
-            if (d == null || d.isVirtual() || !d.isExternal()) continue;
-            if ((d.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                    && d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null) return true;
-        }
+        for (int id : im.getInputDeviceIds()) if (PadControls.isPad(im.getInputDevice(id))) return true;
         return false;
     }
 
     private boolean pad;  // buttons hidden: a gamepad is connected and the setting is on
+    private boolean padOn;  // a gamepad is connected: the help page is the pad's
+
+    void checkPad() {
+        padOn = padConnected();
+        boolean now = hideWithPad && padOn;
+        if (now == pad) return;
+        if (now) releaseAll();
+        pad = now;
+        invalidate();
+    }
 
     // ---- heat ----
     private static final int COOL_FPS = 30;
@@ -469,29 +490,30 @@ public class TouchControls extends View implements SensorEventListener {
     }
 
     // ---- state ----
-    private final float density;
+    final float density;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), edge = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path ip = new Path();
     private final RectF ir = new RectF();
-    private boolean paused;  // by the player: the only way back is the same key
+    boolean paused;  // by the player: the only way back is the same key
     private boolean ourPause;  // by us, under the panel, the editor or the help page
     private long pauseKeyAt = -1000;
     private final RectF resumeRect = new RectF();
-    private boolean ui = true;  // the game shows a cursor: menus pass the touch through
+    boolean ui = true;  // the game shows a cursor: menus pass the touch through
     private static final float KB_R = 20f, SIDE_STEP = 46;  // dp, the small buttons in menus
     private float kbX, kbY;
     private boolean kbOn;
 
     // stick
-    private float stickHomeX, stickHomeY, stickX, stickY, stickR, knobX, knobY;
-    private int stickPointer = -1;
+    private float stickHomeX, stickHomeY, knobX, knobY;
+    float stickX, stickY, stickR;
+    int stickPointer = -1;
     private final boolean[] dirDown = new boolean[4];  // W A S D
     private static final long BLOW_MS = 1000;  // measured: a blow is cut by a step up to 0.5-0.9 s after its press
     private boolean stand;  // the stick moves nobody while a blow runs
     private boolean swinging;  // the game's cursor says a blow of a sequence runs
     private long blowAt;
-    private int signs = -1, belt = -1;
+    int signs = -1, belt = -1;
     private static final int[] DIR_KEYS = {K_FWD, K_LEFT, K_BACK, K_RIGHT};
     // look / tap
     private int lookPointer = -1;
@@ -501,6 +523,102 @@ public class TouchControls extends View implements SensorEventListener {
     private static final float SLOP = 10;  // dp
     private static final long TAP_MS = 220;
     private final Map<Integer, Button> pointerButton = new HashMap<>();
+
+    // What changes often has small views of its own, which GameActivity adds around this one: a redraw of this view is
+    // the whole screen again, for the UI and render threads. The stick moves by translation and is not redrawn at all.
+    final View stickBase, stickKnob;  // under this view
+    final View perfView;              // over it
+    final PadControls gamepad;
+    private String perfLine;
+    private int perfColor;
+    private long perfAt;
+
+    View part(Consumer<Canvas> draw) {
+        View v = new View(getContext()) {
+            @Override
+            protected void onDraw(Canvas c) {
+                draw.accept(c);
+            }
+        };
+        v.setVisibility(INVISIBLE);
+        return v;
+    }
+
+    private static int stickHalf(float r, float density) {  // the rivets and rims reach past the circle
+        return (int) Math.ceil(r + 9 * density);
+    }
+
+    private int knobHalf() {
+        return stickHalf(stickR * 0.42f * 1.2f, density);
+    }
+
+    private static void resize(View v, int w, int h) {
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp == null || lp.width == w && lp.height == h) return;
+        lp.width = w;
+        lp.height = h;
+        v.setLayoutParams(lp);
+    }
+
+    /** After a layout: a view's size cannot change inside one. */
+    private void sizeParts() {
+        if (perfView == null) return;
+        int base = 2 * stickHalf(stickR, density), knob = 2 * knobHalf();
+        resize(stickBase, base, base);
+        resize(stickKnob, knob, knob);
+        resize(perfView, Math.round(260 * density), Math.round(22 * density));
+        resize(gamepad.pointer, Math.round(17 * density), Math.round(23 * density));
+        invalidate();
+    }
+
+    private void placeStick() {
+        int shown = !ui && !editing && !pad ? VISIBLE : INVISIBLE;
+        stickBase.setVisibility(shown);
+        stickKnob.setVisibility(shown);
+        stickBase.setTranslationX(stickX - stickHalf(stickR, density));
+        stickBase.setTranslationY(stickY - stickHalf(stickR, density));
+        stickKnob.setTranslationX(knobX - knobHalf());
+        stickKnob.setTranslationY(knobY - knobHalf());
+    }
+
+    void redrawStick() {
+        placeStick();
+        stickBase.invalidate();
+        stickKnob.invalidate();
+    }
+
+    @Override
+    public void invalidate() {
+        super.invalidate();
+        if (perfView == null) return;  // View's own constructor
+        redrawStick();
+        // under the panel and the help page the line is drawn by onDraw, below their shade
+        perfView.setVisibility(showFps && !editing && !panelOpen && !helpOpen ? VISIBLE : INVISIBLE);
+        perfView.setTranslationX(getWidth() / 2f - Math.round(260 * density) / 2f);
+        perfView.setTranslationY(getHeight() - Math.round(22 * density));
+        perfView.invalidate();
+    }
+
+    /** The FPS line, read at most twice a second; a redraw only when it changes. */
+    private void updatePerf() {
+        long now = SystemClock.uptimeMillis();
+        if (perfLine != null && now - perfAt < 500) return;
+        perfAt = now;
+        String line;
+        int color;
+        try {
+            float fps = nativeFps();
+            line = String.format("%.0f FPS  %.1f MS  %d MB", fps, nativeFrameMs(), nativeMemoryMiB());
+            color = fps >= 50 ? 0xffffe2b0 : fps >= 28 ? 0xffffd060 : 0xffff7a6a;
+        } catch (UnsatisfiedLinkError e) {
+            return;
+        }
+        if (line.equals(perfLine) && color == perfColor) return;
+        perfLine = line;
+        perfColor = color;
+        if (panelOpen || helpOpen) invalidate();
+        else perfView.invalidate();
+    }
 
     public TouchControls(Context context) {
         super(context);
@@ -517,11 +635,15 @@ public class TouchControls extends View implements SensorEventListener {
             rightArrows[i] = new RectF();
             rowRects[i] = new RectF();
         }
+        gamepad = new PadControls(this);
         loadLayout();
         applyUiSettings();
         text.setTypeface(Typeface.create("serif", Typeface.BOLD));
         text.setTextAlign(Paint.Align.CENTER);
         setHapticFeedbackEnabled(true);
+        stickBase = part(c -> drawStick(c, stickHalf(stickR, density), stickHalf(stickR, density)));
+        stickKnob = part(c -> drawKnob(c, knobHalf(), knobHalf()));
+        perfView = part(c -> drawPerf(c, Math.round(260 * density) / 2f, Math.round(22 * density)));
         postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -547,14 +669,14 @@ public class TouchControls extends View implements SensorEventListener {
                     releaseAll();
                     if (!now && kbOn) setKeyboard(false);  // the text screen is closed
                     ui = now;
+                    gamepad.viewChanged();
                     rightTap = false;
                     moreOpen = editing;  // the editor shows both rows
                     placeGear();
                     invalidate();
-                } else if (showFps) {
-                    invalidate();
                 }
-                if (!ui && !editing && !panelOpen && !helpOpen && !prefs.getBoolean("help_seen", false)) {
+                if (showFps) updatePerf();
+                if (!ui && !editing && !panelOpen && !helpOpen && !prefs.getBoolean(helpSeen(), false)) {
                     releaseAll();  // the first time in the game
                     helpOpen = true;
                     invalidate();
@@ -574,11 +696,7 @@ public class TouchControls extends View implements SensorEventListener {
             @Override
             public void run() {
                 followHeat();
-                boolean now = hideWithPad && padConnected();
-                if (now != pad) {
-                    if (now) releaseAll();
-                    pad = now;
-                }
+                checkPad();
                 if (heatNoteUntil != 0 && SystemClock.uptimeMillis() > heatNoteUntil) {
                     heatNoteUntil = 0;
                     invalidate();
@@ -586,6 +704,7 @@ public class TouchControls extends View implements SensorEventListener {
                 postDelayed(this, 2000);
             }
         }, 2000);
+        post(this::checkPad);
     }
 
     /**
@@ -667,6 +786,7 @@ public class TouchControls extends View implements SensorEventListener {
         super.onWindowFocusChanged(focus);
         if (!focus) {  // no ACTION_CANCEL is promised: nothing may stay held
             releaseAll();
+            gamepad.clear();
             invalidate();
         }
     }
@@ -703,6 +823,7 @@ public class TouchControls extends View implements SensorEventListener {
         panel.set((w - pw) / 2, (h - ph) / 2, (w + pw) / 2, (h + ph) / 2);
         resumeRect.set(w / 2f - 80 * density, 60 * density, w / 2f + 80 * density, 104 * density);
         placeGear();
+        post(this::sizeParts);
     }
 
     /** The gear is in the "..." row in menus and sits next to MENU in the game. */
@@ -718,6 +839,7 @@ public class TouchControls extends View implements SensorEventListener {
     // ---- output ----
     private void key(int code, boolean down) {
         if (code == 0) return;
+        if (down) gamepad.sawKey(code);
         if (down) SDLActivity.onNativeKeyDown(code);
         else SDLActivity.onNativeKeyUp(code);
     }
@@ -728,7 +850,7 @@ public class TouchControls extends View implements SensorEventListener {
     }
 
     /** A tap in the game, which reads keys once a frame. */
-    private void tapKey(int code) {
+    void tapKey(int code) {
         key(code, true);
         postDelayed(() -> key(code, false), MIN_HOLD_MS);
     }
@@ -743,7 +865,7 @@ public class TouchControls extends View implements SensorEventListener {
         return editing || !(pad && b.bottom) && ((b.ctx & MAIN) != 0 || moreOpen);
     }
 
-    private void press(Button b, int pointer) {
+    void press(Button b, int pointer) {
         b.pointer = pointer;
         b.downAt = SystemClock.uptimeMillis();
         pointerButton.put(pointer, b);
@@ -781,7 +903,7 @@ public class TouchControls extends View implements SensorEventListener {
         postDelayed(() -> { if (!dirDown[dir]) key(code, false); }, 200);
     }
 
-    private void release(Button b) {
+    void release(Button b) {
         pointerButton.remove(b.pointer);
         b.pointer = -1;
         if (b.key == 0 && b.mouse == 0 || isWheel(b)) return;
@@ -800,18 +922,18 @@ public class TouchControls extends View implements SensorEventListener {
     }
 
     /** The wheel's entry in the direction of the point; -1 near the centre. */
-    private int wheelAt(float x, float y) {
+    int wheelAt(float x, float y) {
         float dx = x - wheelX, dy = y - wheelY;
         if (Math.hypot(dx, dy) < WHEEL_R * 0.4f * unit) return -1;
         return (int) Math.round(Math.toDegrees(Math.atan2(dx, -dy)) * wheel.length / 360 + wheel.length) % wheel.length;
     }
 
-    private void closeWheel(int pick) {
+    void closeWheel(int pick) {
         wheelOpen = false;
         wheelPointer = wheelPick = -1;
         if (pick < 0) return;
         buzz();
-        tapKey(wheel == FIGHT ? FIGHT_KEYS[pick] : (wheel == BELT ? KeyEvent.KEYCODE_6 : KeyEvent.KEYCODE_1) + pick);
+        tapKey(wheel == PANELS ? PANEL_KEYS[pick] : wheel == FIGHT ? FIGHT_KEYS[pick] : (wheel == BELT ? KeyEvent.KEYCODE_6 : KeyEvent.KEYCODE_1) + pick);
     }
 
     private void startLook(int pointer, float x, float y) {
@@ -829,7 +951,7 @@ public class TouchControls extends View implements SensorEventListener {
         return (dirDown[0] ? 1 : 0) | (dirDown[1] ? 2 : 0) | (dirDown[2] ? 4 : 0) | (dirDown[3] ? 8 : 0);
     }
 
-    private void updateStick(float x, float y) {
+    void updateStick(float x, float y) {
         float dx = x - stickX, dy = y - stickY;
         float len = (float) Math.sqrt(dx * dx + dy * dy);
         if (len > stickR) {
@@ -876,20 +998,21 @@ public class TouchControls extends View implements SensorEventListener {
         nativeMouse(button, true);
     }
 
-    private void releaseStick() {
+    void releaseStick() {
         stickPointer = -1;
         updateStick(stickX, stickY);
         stickX = knobX = stickHomeX;
         stickY = knobY = stickHomeY;
     }
 
-    private void releaseAll() {
+    void releaseAll() {
         for (Button b : buttons) if (b.pointer >= 0) release(b);
         pointerButton.clear();
         if (stickPointer >= 0) releaseStick();
         lookPointer = -1;
         wheelOpen = false;
         wheelPointer = wheelPick = -1;
+        gamepad.drop();
     }
 
     /** Menus and dialogues show one small button in the bottom left corner, 0 "...". It opens a row to its right: 1 the
@@ -1021,6 +1144,7 @@ public class TouchControls extends View implements SensorEventListener {
     public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked(), index = e.getActionIndex(), id = e.getPointerId(index);
         float x = e.getX(index), y = e.getY(index);
+        if (action == MotionEvent.ACTION_DOWN) gamepad.touched(x, y);
         if (helpOpen) {  // one tap closes it; a finger that was already down does not
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) helpPointer = id;
             else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && id == helpPointer) closeHelp();
@@ -1141,7 +1265,8 @@ public class TouchControls extends View implements SensorEventListener {
                 } else if (lookPointer < 0) {
                     startLook(id, x, y);
                 }
-                invalidate();
+                if (hit != null) invalidate();
+                else redrawStick();  // nothing else of this view changed
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
@@ -1171,16 +1296,19 @@ public class TouchControls extends View implements SensorEventListener {
                     }
                 }
                 // A redraw costs the UI and render threads milliseconds: not for a camera drag or a thumb's tremble.
-                if (wheelPick != pick || dirMask() != dirs || Math.abs(knobX - movedX) >= 1 || Math.abs(knobY - movedY) >= 1) {
+                if (wheelPick != pick) invalidate();
+                if (dirMask() != dirs) stickBase.invalidate();  // the rivets
+                if (dirMask() != dirs || Math.abs(knobX - movedX) >= 1 || Math.abs(knobY - movedY) >= 1) {
                     movedX = knobX;
                     movedY = knobY;
-                    invalidate();
+                    placeStick();
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_CANCEL: {
+                boolean button = action == MotionEvent.ACTION_CANCEL || pointerButton.containsKey(id);
                 if (action == MotionEvent.ACTION_CANCEL) {
                     releaseAll();
                 } else if (pointerButton.containsKey(id)) {
@@ -1205,8 +1333,10 @@ public class TouchControls extends View implements SensorEventListener {
                         }
                     }
                 }
-                invalidate();
+                if (button) invalidate();
+                else redrawStick();
                 return true;
+            }
             default:
                 return true;
         }
@@ -1481,6 +1611,23 @@ public class TouchControls extends View implements SensorEventListener {
                 text.clearShadowLayer();
             }
         }
+        if (gamepad.used && !editing && b.badge != null) drawBadge(c, x + b.r * 0.75f, y - b.r * 0.75f, b.badge);
+    }
+
+    /** The pad's button, on the rim of the overlay's. */
+    private void drawBadge(Canvas c, float x, float y, String s) {
+        text.setTextSize(9 * density);
+        float half = Math.max(8 * density, text.measureText(s) / 2 + 4 * density);
+        ir.set(x - half, y - 8 * density, x + half, y + 8 * density);
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(a(0xf00e0a07));
+        c.drawRoundRect(ir, 8 * density, 8 * density, fill);
+        edge.setStyle(Paint.Style.STROKE);
+        edge.setStrokeWidth(1.5f * density);
+        edge.setColor(a(ACCENT));
+        c.drawRoundRect(ir, 8 * density, 8 * density, edge);
+        text.setColor(alpha(TXT, 1f));
+        c.drawText(s, x, y + 3.2f * density, text);
     }
 
     // Line icons in a box of +-s around (x, y).
@@ -1673,7 +1820,7 @@ public class TouchControls extends View implements SensorEventListener {
             float x = wheelX + (float) Math.sin(t) * WHEEL_R * u, y = wheelY - (float) Math.cos(t) * WHEEL_R * u;
             disc(c, x, y, WHEEL_ITEM * u, i == wheelPick);
             int ink = i == wheelPick ? 0xffffffff : TXT;
-            drawIcon(c, wheel == BELT ? "flask" : (wheel == FIGHT ? FIGHT_ICONS : SIGN_ICONS)[i], x, y, 11 * u, ink);
+            drawIcon(c, wheel == PANELS ? PANEL_ICONS[i] : wheel == BELT ? "flask" : (wheel == FIGHT ? FIGHT_ICONS : SIGN_ICONS)[i], x, y, 11 * u, ink);
             text.setTextSize(9.5f * u);
             text.setColor(alpha(ink, 1f));
             text.setShadowLayer(2 * density, 0, 0, 0xff0a0705);
@@ -1682,25 +1829,28 @@ public class TouchControls extends View implements SensorEventListener {
         }
     }
 
-    private void drawStick(Canvas c) {
+    private void drawStick(Canvas c, float x, float y) {
         fill.setStyle(Paint.Style.FILL);
         fill.setColor(alpha(0x59000000 | (INK & 0xffffff), 1f));
-        c.drawCircle(stickX, stickY, stickR, fill);
+        c.drawCircle(x, y, stickR, fill);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(4 * density);
         edge.setColor(alpha(0xff6f4c22, stickPointer >= 0 ? 0.95f : 0.7f));
-        c.drawCircle(stickX, stickY, stickR, edge);
+        c.drawCircle(x, y, stickR, edge);
         edge.setStrokeWidth(0.9f * density);
         edge.setColor(alpha(PALE, 0.7f));
-        c.drawCircle(stickX, stickY, stickR + 1.4f * density, edge);
+        c.drawCircle(x, y, stickR + 1.4f * density, edge);
         for (int i = 0; i < 4; i++) {  // a rivet for each direction, red while Geralt walks there
             float dx = i == 1 ? -1 : i == 3 ? 1 : 0, dy = i == 0 ? -1 : i == 2 ? 1 : 0;
-            stud(c, stickX + dx * stickR, stickY + dy * stickR, 7 * density, alpha(INK, 1f));
-            stud(c, stickX + dx * stickR, stickY + dy * stickR, 5 * density, alpha(dirDown[i] ? 0xffe0442c : PALE, 1f));
+            stud(c, x + dx * stickR, y + dy * stickR, 7 * density, alpha(INK, 1f));
+            stud(c, x + dx * stickR, y + dy * stickR, 5 * density, alpha(dirDown[i] ? 0xffe0442c : PALE, 1f));
         }
+    }
+
+    private void drawKnob(Canvas c, float x, float y) {
         float k = stickR * 0.42f;
-        disc(c, knobX, knobY, k, stickPointer >= 0);
-        wolf(c, knobX, knobY, k * 0.52f, alpha(TXT, 0.9f), alpha(BLOOD, 1f));
+        disc(c, x, y, k, stickPointer >= 0);
+        wolf(c, x, y, k * 0.52f, alpha(TXT, 0.9f), alpha(BLOOD, 1f));
     }
 
     /** A plate with cut corners, `cut` pixels, as a path in ip. */
@@ -1798,20 +1948,13 @@ public class TouchControls extends View implements SensorEventListener {
         c.drawCircle(cx, cy, r * 0.38f, edge);
     }
 
-    private void drawPerf(Canvas c) {
-        String line;
-        float fps;
-        try {
-            fps = nativeFps();
-            line = String.format("%.0f FPS  %.1f MS  %d MB", fps, nativeFrameMs(), nativeMemoryMiB());
-        } catch (UnsatisfiedLinkError e) {
-            return;
-        }
+    private void drawPerf(Canvas c, float x, float bottom) {
+        if (perfLine == null) return;
         // bottom centre: the HUD has the top left, the thumbs the bottom corners
         text.setTextSize(11 * density);
-        text.setColor(fps >= 50 ? 0xffffe2b0 : fps >= 28 ? 0xffffd060 : 0xffff7a6a);
+        text.setColor(perfColor);
         text.setShadowLayer(2 * density, 0, 0, 0xff0a0705);
-        c.drawText(line, getWidth() / 2f, getHeight() - 5 * density, text);
+        c.drawText(perfLine, x, bottom - 5 * density, text);
         text.clearShadowLayer();
     }
 
@@ -1949,29 +2092,58 @@ public class TouchControls extends View implements SensorEventListener {
                     + "|Нажмите на миникарту - откроется карта, на медальон волка - герой."
                     + "|Торкніться мінікарти - відкриється карта, медальйона вовка - герой."};
 
+    private static final String[] PAD_HELP = {
+            "Left stick: walk. Right stick: camera. RT or A: attack, talk, pick up."
+                    + "|Левый стик - идти, правый - камера. RT или A - удар, разговор, подобрать."
+                    + "|Лівий стік - іти, правий - камера. RT або A - удар, розмова, підібрати.",
+            "LT: cast the sign. Hold LB and point with a stick to choose it."
+                    + "|LT - знак. Держите LB и стиком выберите, какой."
+                    + "|LT - знак. Тримайте LB і стіком оберіть, який.",
+            "B: dodge where the left stick points. R3: turn around. D-pad up: pause."
+                    + "|B - уворот туда, куда смотрит левый стик. R3 - разворот. Крестовина вверх - пауза."
+                    + "|B - ухил туди, куди дивиться лівий стік. R3 - розворот. Хрестовина вгору - пауза.",
+            "X: fast style. Y: strong style. Hold RB: swords and all styles."
+                    + "|X - быстрый стиль, Y - силовой. Держите RB - мечи и все стили."
+                    + "|X - швидкий стиль, Y - силовий. Тримайте RB - мечі та всі стилі.",
+            "D-pad left: steel sword, right: silver. Hold down: potions. L3: show items."
+                    + "|Крестовина: влево - стальной меч, вправо - серебряный, вниз (держать) - зелья. L3 - предметы."
+                    + "|Хрестовина: вліво - сталевий меч, вправо - срібний, вниз (тримати) - зілля. L3 - предмети.",
+            "Select: map. Hold it: items, diary, hero, alchemy, quick save. Start: menu."
+                    + "|Select - карта. Держать: вещи, дневник, герой, алхимия, быстрое сохранение. Start - меню."
+                    + "|Select - карта. Тримати: речі, щоденник, герой, алхімія, швидке збереження. Start - меню.",
+            "Menus: D-pad jumps, stick moves. A: click, X: right click, B: back, LB/RB: panel."
+                    + "|В меню: крестовина - по пунктам, стик - курсор, A - клик, X - правый, B - назад, LB/RB - панели."
+                    + "|У меню: хрестовина - по пунктах, стік - курсор, A - клік, X - правий, B - назад, LB/RB - панелі."};
+
+    private String helpSeen() {
+        return padOn ? "pad_help_seen" : "help_seen";
+    }
+
     private void closeHelp() {
         helpOpen = false;
         helpPointer = -1;
-        prefs.edit().putBoolean("help_seen", true).apply();
+        prefs.edit().putBoolean(helpSeen(), true).apply();
         invalidate();
     }
 
     private void drawHelp(Canvas c) {
         float w = Math.min(getWidth() * 0.96f, 760 * density), h = Math.min(getHeight() * 0.96f, 380 * density);
         RectF r = new RectF((getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2);
-        drawSheet(c, r, Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"));
-        float top = r.top + 48 * density, row = (r.bottom - 30 * density - top) / HELP.length;
+        String[] lines = padOn ? PAD_HELP : HELP;
+        drawSheet(c, r, padOn ? Lang.tr("GAMEPAD", "ГЕЙМПАД", "ГЕЙМПАД") : Lang.tr("HOW TO PLAY", "КАК ИГРАТЬ", "ЯК ГРАТИ"));
+        float top = r.top + 48 * density, row = (r.bottom - 30 * density - top) / lines.length;
         text.setTextSize(Math.min(16 * density, row * 0.55f));
         float size = text.getTextSize(), widest = 0;
-        for (String s : HELP) widest = Math.max(widest, text.measureText(loc(s)));
+        for (String s : lines) widest = Math.max(widest, text.measureText(loc(s)));
         float room = w - 56 * density;  // one size for all lines, so the longest fits
         if (widest > room) text.setTextSize(size * room / widest);
         text.setTextAlign(Paint.Align.LEFT);
-        for (int i = 0; i < HELP.length; i++) {
+        for (int i = 0; i < lines.length; i++) {
             float y = top + row * (i + 0.5f) + text.getTextSize() * 0.35f;
-            stud(c, r.left + 24 * density, y - text.getTextSize() * 0.35f, 4 * density, i == 2 ? 0xffe0442c : ACCENT);
-            text.setColor(i == 2 ? 0xffffd58a : TXT);
-            c.drawText(loc(HELP[i]), r.left + 34 * density, y, text);
+            boolean warn = i == 2 && !padOn;
+            stud(c, r.left + 24 * density, y - text.getTextSize() * 0.35f, 4 * density, warn ? 0xffe0442c : ACCENT);
+            text.setColor(warn ? 0xffffd58a : TXT);
+            c.drawText(loc(lines[i]), r.left + 34 * density, y, text);
         }
         text.setTextAlign(Paint.Align.CENTER);
         text.setTextSize(11 * density);
@@ -1990,7 +2162,8 @@ public class TouchControls extends View implements SensorEventListener {
 
     private void drawEditor(Canvas c) {
         c.drawColor(0x66000000);
-        drawStick(c);
+        drawStick(c, stickX, stickY);
+        drawKnob(c, knobX, knobY);
         for (Button b : buttons) drawButton(c, b);
         float cx = Math.max(getWidth() * 0.5f, 430 * density), top = 146 * density + topShift;  // below the two rows of buttons
         text.setTextSize(13 * density);
@@ -2044,10 +2217,11 @@ public class TouchControls extends View implements SensorEventListener {
                 text.setColor(alpha(TXT, 1f));
                 text.setTextSize((side[i].length() > 4 ? 8 : 9.5f) * density);
                 c.drawText(side[i], sx, kbY + text.getTextSize() * 0.35f, text);
+                String badge = i == 2 ? "X" : i == 3 ? "B" : i == 4 ? "R3" : null;
+                if (gamepad.used && badge != null) drawBadge(c, sx, kbY - 20 * density, badge);
             }
         } else {
             drawAim(c);
-            if (!pad) drawStick(c);
             for (Button b : buttons) if (visible(b) && !(wheelOpen && b.right)) drawButton(c, b);
             if (wheelOpen) drawWheel(c);
         }
@@ -2060,7 +2234,7 @@ public class TouchControls extends View implements SensorEventListener {
                     "Телефон гарячий: 30 FPS, доки не охолоне"), getWidth() / 2f, getHeight() - 22 * density, text);
             text.clearShadowLayer();
         }
-        if (showFps) drawPerf(c);
+        if (showFps && (panelOpen || helpOpen)) drawPerf(c, getWidth() / 2f, getHeight());
         if (panelOpen) drawPanel(c);
         if (helpOpen) drawHelp(c);
     }

@@ -1,6 +1,7 @@
 // Natively run or merged pieces of the engine's scene code (GATE_HOOKS in tools/recomp/game.py).
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
@@ -8,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "crt.h"
 #include "guest.h"
 #include "runtime_fp.h"
 
@@ -19,6 +21,14 @@ void f_0059d560(Ctx* c);
 void f_00455490(Ctx* c);
 void f_0054ff90(Ctx* c);
 void f_0044f750(Ctx* c);
+void f_00454290(Ctx* c);
+void f_007aac40(Ctx* c);
+void f_005540f0(Ctx* c);
+void f_00401000(Ctx* c);
+void f_007a3dd0(Ctx* c);
+void f_0090dd30(Ctx* c);
+void f_0090b990(Ctx* c);
+void f_00419070(Ctx* c);
 void f_0054b150(Ctx* c);
 void f_0059d6a0(Ctx* c);
 void f_005bfa80(Ctx* c);
@@ -30,6 +40,7 @@ void f_00763550(Ctx* c);
 void f_005970b0(Ctx* c);
 void f_007b02c0(Ctx* c);
 void f_00765cf0(Ctx* c);
+void f_00770f80(Ctx* c);
 void f_008492e0(Ctx* c);
 void f_102316b1(Ctx* c);  // d3dx9_35
 void f_1034aa7c(Ctx* c);
@@ -158,11 +169,11 @@ extern "C" int GateArrayRemove(Ctx* c) {
 
 namespace {
 const bool g_math_check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
-thread_local bool t_original[12];  // checking: the call underneath is the original's (what it calls is checked too)
-uint64_t g_checked[12], g_differ[12];
+thread_local bool t_original[18];  // checking: the call underneath is the original's (what it calls is checked too)
+uint64_t g_checked[18], g_differ[18];
 
 void Count(int which, bool differs) {
-    static const char* const kNames[12] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter", "owner sphere", "name search", "has name", "find node"};
+    static const char* const kNames[18] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter", "owner sphere", "name search", "has name", "find node", "walk segment", "anim tags", "box query", "particle push", "walk objects", "origin track"};
     g_differ[which] += differs;
     const uint64_t n = ++g_checked[which];
     if ((n & (n - 1)) == 0 || n % 100000 == 0 || differs)  // 1, 2, 4, ...: the rare ones show too
@@ -244,6 +255,70 @@ extern "C" int GateHasName(Ctx* c) {
     }
     c->eax = eax;
     c->esp += 8;
+    return 1;
+}
+
+// The tag expression of an animation (and 0044f850, or 0044f810, not 0044f7c0, yes 0044eba0, has name 0044f750; the
+// answer is the virtual call at slot 1 of the node). -1: a node of another kind (the original does the whole call).
+namespace {
+int TagsHold(uint32_t node, const uint32_t* words, uint32_t n) {
+    const uint32_t fn = R32(R32(node) + 4);
+    if (fn == 0x0044eba0u) return 1;  // the constant yes
+    if (fn == 0x0044f750u) {
+        const SameName same(node + 4);
+        for (uint32_t i = 0; i < n; i++)
+            if (same(words[i])) return 1;
+        return 0;
+    }
+    if (fn == 0x0044f850u || fn == 0x0044f810u) {
+        const int all = fn == 0x0044f850u;
+        for (int32_t i = 0; i < int32_t(R32(node + 8)); i++) {
+            const int v = TagsHold(R32(R32(node + 4) + 4 * i), words, n);
+            if (v != all) return v < 0 ? v : !all;
+        }
+        return all;
+    }
+    if (fn == 0x0044f7c0u) {
+        const uint32_t op = R32(node + 0x10);
+        if (op > 1) return 0;
+        const int v = TagsHold(R32(R32(node + 4)), words, n);
+        return v < 0 ? v : v != (op == 0);
+    }
+    return -1;
+}
+}  // namespace
+
+// f_00454290 (thiscall, name): splits the animation name into words (strtok into the stack buffer, pointers into the
+// static vector at 00c558c8) and evaluates the expression at this + 0x44 on them. ~9 % of the main thread as x86.
+extern "C" int GateAnimTags(Ctx* c) {
+    constexpr uint32_t kWords = 64, kBuffer = 0x1ec;
+    if (t_original[13] || !(R8(0x00c558d8) & 1)) return 0;  // the vector is not built yet
+    const uint32_t esp = c->esp, name = R32(esp + 4), buffer = esp - 0x200;
+    const size_t size = strlen(Str(name)) + 1;
+    const uint32_t begin = R32(0x00c558cc), room = begin ? uint32_t(int32_t(R32(0x00c558d4) - begin) >> 2) : 0;
+    if (size > kBuffer) return 0;
+    memcpy(Str(buffer), Str(name), size);
+    uint32_t words[kWords], n = 0;
+    for (uint32_t w = StrTok(buffer, Ptr<char>(0x00b46bb8)); w; w = StrTok(0, Ptr<char>(0x00b47ad0))) {
+        if (n == kWords || n == room) return 0;  // the original grows the vector
+        words[n++] = w;
+    }
+    for (uint32_t i = 0; i < n; i++) W32(begin + 4 * i, words[i]);
+    W32(0x00c558d0, begin + 4 * n);
+    const uint32_t root = R32(c->ecx + 0x44);
+    const int holds = TagsHold(root, words, n);
+    if (holds < 0) return 0;
+    if (g_math_check) {
+        t_original[13] = true;
+        f_00454290(c);
+        t_original[13] = false;
+        bool differs = (c->eax & 0xff) != uint32_t(holds) || R32(0x00c558d0) != begin + 4 * n;
+        for (uint32_t i = 0; i < n; i++) differs |= R32(begin + 4 * i) != words[i];
+        Count(13, differs);
+        return 1;
+    }
+    c->eax = uint32_t(holds);
+    c->esp = esp + 8;
     return 1;
 }
 
@@ -663,5 +738,493 @@ extern "C" int GateSphere(Ctx* c) {
     for (int i = 0; i < 3; i++) W32(centre + 4 * i, it->second[i]);
     W32(radius, it->second[3]);
     c->esp += 12;
+    return 1;
+}
+
+// The walk over the walkmesh's triangles in the segment test (f_00771780, ~400 calls a frame, 40 % of the script command
+// "path between two creatures"), natively over the live mesh: nothing is kept between calls. FP is single and unfused, as the SSE.
+namespace {
+// f_007648f0: do the segments a-b and c-d cross.
+bool Cross(uint16_t cw, const float* a, const float* b, const float* c, const float* d) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    auto r = [cw](double v) { return X87PrecisionCW(cw, v); };
+    const float ux = b[0] - a[0], uy = b[1] - a[1], wx = a[0] - c[0], wy = a[1] - c[1], vx = d[0] - c[0], vy = d[1] - c[1];
+    const float den = vy * ux - vx * uy;
+    if (den == 0) return false;
+    const float along = vx * wy - vy * wx;
+    const double limit = r(fabs(double(den)));
+    if (r(fabs(double(along))) > limit || 0 > den * along) return false;
+    const double other = r(r(double(ux) * wy) - r(double(uy) * wx));
+    if (r(fabs(other)) > limit) return false;
+    return !(0 > den * float(other));
+}
+
+// f_00770f80(tri, xs, ys, any): from the triangle under the start, over every neighbour whose shared edge the corridor
+// (xs, ys: four corners) covers or crosses; false if that meets an edge without a neighbour or, unless `any`, a triangle
+// of material 0. -1: a mesh the original would read stale stack values for (left to it).
+int Corridor(uint16_t cw, uint32_t mesh, uint32_t start, const float* xs, const float* ys, bool any) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    static thread_local std::vector<uint32_t> todo, seen;  // seen[tri] == stamp: queued
+    static thread_local uint32_t stamp = 0;
+    const int32_t vertices = int32_t(R32(mesh + 0x80)), faces = int32_t(R32(mesh + 0x84));
+    if (int32_t(start) < 0 || int32_t(start) >= faces) return -1;
+    if (seen.size() < size_t(faces)) seen.resize(size_t(faces), 0);
+    if (!++stamp) std::fill(seen.begin(), seen.end(), 0), stamp = 1;
+    const uint32_t tris = R32(mesh + 0x88), verts = R32(mesh + 0xa4);
+    const float eps = *Ptr<float>(0xb43a04), negative = *Ptr<float>(0xbbed84), zero = *Ptr<float>(0xb436bc);
+    float quad[4][2];
+    for (int k = 0; k < 4; ++k) quad[k][0] = xs[k], quad[k][1] = ys[k];
+    todo.assign(1, start), seen[start] = stamp;
+    while (!todo.empty()) {
+        const uint32_t tri = todo.back();
+        todo.pop_back();
+        float t[3][2] = {};
+        for (int k = 0; verts && k < 3; ++k) {
+            const uint32_t v = R32(tris + tri * 12 + 4 * k);
+            if (int32_t(v) < vertices) memcpy(t[k], Ptr<float>(verts + v * 12), 8);
+        }
+        if (!any && !R8(R32(mesh + 0x8c) + tri)) return 0;
+        bool inside[3];  // the triangle's corner is inside the corridor
+        for (int e = 0; e < 3; ++e) {
+            float side = 0;
+            inside[e] = true;
+            for (int k = 0; k < 4; ++k) {
+                const float qx = xs[k], qy = ys[k], dx = xs[(k + 1) & 3] - qx, rel = t[e][0] - qx,
+                            dy = ys[(k + 1) & 3] - qy;
+                float v;
+                if (eps > fabsf(dx)) {  // a vertical side
+                    if (eps > fabsf(rel)) continue;
+                    if (dy > eps) v = rel;
+                    else if (negative > dy) v = zero - rel;
+                    else continue;
+                } else {
+                    v = dy / dx;
+                    v = v * rel;
+                    v = v > t[e][1] - qy ? dx : zero - dx;
+                }
+                if (v == 0) continue;
+                if ((side > 0 && 0 > v) || (0 > side && v > 0)) {
+                    inside[e] = false;
+                    break;
+                }
+                if (side == 0) side = v;
+            }
+        }
+        bool over[3];  // the edge from this corner to the next one is covered or crossed
+        for (int e = 0; e < 3; ++e) {
+            const int n = (e + 1) % 3;
+            over[e] = inside[e] || inside[n];
+            for (int k = 0; !over[e] && k < 4; ++k) over[e] = Cross(cw, t[e], t[n], quad[k], quad[(k + 1) & 3]);
+        }
+        const uint32_t adjacent = R32(mesh + 0xa0) + tri * 12;
+        for (int e = 0; e < 3; ++e) {
+            if (!over[e]) continue;
+            const uint32_t next = R32(adjacent + 4 * e);
+            if (int32_t(next) >= faces) return -1;
+            if (int32_t(next) >= 0 && seen[next] == stamp) continue;
+            if (int32_t(next) < 0) return 0;
+            todo.push_back(next), seen[next] = stamp;
+        }
+    }
+    return 1;
+}
+}  // namespace
+
+extern "C" int GateCorridor(Ctx* c) {
+    if (g_math_check && t_original[12]) return 0;
+    const int found = Corridor(c->fpu_cw, c->ecx, R32(c->esp + 4), Ptr<float>(R32(c->esp + 8)),
+                               Ptr<float>(R32(c->esp + 12)), R32(c->esp + 16) != 0);
+    if (found < 0) return 0;
+    if (g_math_check) {
+        t_original[12] = true;
+        f_00770f80(c);
+        t_original[12] = false;
+        Count(12, c->eax != uint32_t(found));
+        return 1;
+    }
+    c->eax = uint32_t(found);
+    c->esp += 20;
+    return 1;
+}
+
+// f_007aac40 (thiscall, query): the quadtree asked for what meets a box (the walk test of the path search). A small box
+// goes down into the one quarter it is in, a smaller one than the node into each it covers; else the node's own list
+// (a std::set at +28) is tried. The leaf tests are the game's own virtual calls; the walk between them is native.
+namespace {
+// Do the two intervals meet, in the original's order of comparisons (false for NaN as comiss leaves it).
+bool Meets(float low, float high, float qlow, float qhigh) {
+    if (low >= qlow && qhigh >= low) return true;
+    return qlow >= low && (high >= qhigh || high >= qlow);
+}
+
+uint32_t BoxQuery(Ctx* c, uint32_t node, uint32_t query) {
+    const uint32_t esp = c->esp;  // the call's own: return address, then the query
+    auto ask = [c, esp, query](uint32_t object) -> uint32_t {  // object->slot1(query)
+        const uint32_t table = R32(object), fn = R32(table + 4);
+        if (fn == 0x007aac40u) {
+            c->esp = esp - 0x20;
+            W32(c->esp, 0x007aac93u);
+            W32(c->esp + 4, query);
+            const uint32_t found = BoxQuery(c, object, query);
+            c->esp = esp;
+            return found;
+        }
+        c->esp = esp - 0x1c;
+        W32(c->esp, query);
+        W32(c->esp -= 4, 0x007aac93u);
+        c->ecx = object, c->edx = table, c->eax = fn;
+        RecompDispatch(c, fn);
+        c->esp = esp;
+        return c->eax;
+    };
+    auto F = [](uint32_t a) { return *Ptr<float>(a); };
+    // f_007aa580: which quarters (split at the node's middle) the box covers
+    const float half = F(0x00b41ec4), my = (F(node + 0x10) + F(node + 0xc)) * half, mx = (F(node + 8) + F(node + 4)) * half;
+    const bool right = F(query + 8) >= mx, left = !(F(query + 0x14) >= mx), top = F(query + 0xc) >= my,
+               bottom = !(F(query + 0x18) >= my);
+    bool in[4] = {};
+    if (right) in[3] = top || !bottom, in[1] = !top;
+    else if (!left) {
+        if (top) in[2] = in[3] = true;
+        else in[0] = in[1] = true, in[2] = in[3] = !bottom;
+    } else if (top) in[2] = true;
+    else in[0] = true, in[2] = !bottom;
+    for (int i = 0; i < 4; i++) W8(esp + 4 + i, in[i]);  // the original keeps them in its argument slot
+    const int quarters = in[0] + in[1] + in[2] + in[3];
+    const float width = F(node + 8) - F(node + 4);
+    if (quarters == 1) {
+        int i = 0;
+        while (!in[i]) i++;
+        if (const uint32_t child = R32(node + 0x14 + 4 * i)) return ask(child);
+    } else if (width > F(0x00b41eb8)) {
+        float dx = F(query + 0x14) - F(query + 8);
+        const float dy = F(query + 0x18) - F(query + 0xc);
+        if (!(dx > dy)) dx = dy;
+        dx *= F(0x00b41ebc);
+        if (width > dx) {
+            for (int i = 0; i < 4; i++)
+                if (in[i] && R32(node + 0x14 + 4 * i) && ask(R32(node + 0x14 + 4 * i))) return 1;
+            return 0;
+        }
+    }
+    const uint32_t set = node + 0x28;
+    for (uint32_t at = R32(R32(node + 0x38)); at != R32(set + 0x10);) {
+        bool skip = false;
+        if (const uint32_t without = R32(query + 0x34)) {
+            const uint32_t id = R32(R32(at + 0xc) + 8), list = R32(without);
+            for (int32_t i = 0; !skip && i < int32_t(R32(without + 4)); i++) skip = R32(R32(list + 4 * i) + 4) == id;
+        }
+        if (!skip) {
+            const uint32_t item = R32(at + 0xc);
+            if (Meets(F(item + 0xc), F(item + 0x18), F(query + 8), F(query + 0x14)) &&
+                Meets(F(item + 0x10), F(item + 0x1c), F(query + 0xc), F(query + 0x18)) &&
+                Meets(F(item + 0x14), F(item + 0x20), F(query + 0x10), F(query + 0x1c)) && ask(R32(at + 0xc)))
+                return 1;
+        }
+        // f_004f2630: the set's next node (MSVC tree: left, parent, right, ..., isnil at 0x11)
+        if (R8(at + 0x11)) break;  // unreachable: the original calls the CRT's invalid parameter handler
+        uint32_t next = R32(at + 8);
+        if (!R8(next + 0x11)) {
+            while (!R8(R32(next) + 0x11)) next = R32(next);
+        } else {
+            for (next = R32(at + 4); !R8(next + 0x11) && at == R32(next + 8); next = R32(next + 4)) at = next;
+        }
+        at = next;
+    }
+    return 0;
+}
+}  // namespace
+
+extern "C" int GateBoxQuery(Ctx* c) {
+    if (t_original[14]) return 0;
+    const uint32_t esp = c->esp, query = R32(esp + 4), tree = c->ecx;
+    const uint32_t found = BoxQuery(c, tree, query);
+    c->esp = esp;
+    if (g_math_check) {  // the leaf tests run twice; the original's own calls are not checked again
+        t_original[14] = true;
+        W32(esp + 4, query);
+        c->ecx = tree;  // the leaf calls changed it
+        f_007aac40(c);
+        t_original[14] = false;
+        Count(14, c->eax != found);
+        return 1;
+    }
+    c->eax = found;
+    c->esp = esp + 8;
+    return 1;
+}
+
+// f_005540f0 (thiscall, particle): pushes the particle out of the emitter's capsules (a ball when the length is 0).
+// Single precision as the SSE, the square root and division as the x87 under its control word.
+extern "C" int GateParticlePush(Ctx* c) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    if (t_original[15]) return 0;
+    const uint32_t self = c->ecx, particle = R32(c->esp + 4);
+    float* const at = Ptr<float>(particle + 4);
+    const float before[3] = {at[0], at[1], at[2]};
+    if (!R8(particle + 0x64)) {
+        const float k = *Ptr<float>(0x00b41ebc), one = *Ptr<float>(0x00b41ec8), zero = *Ptr<float>(0x00b41f60);
+        for (int32_t i = 0; i < int32_t(R32(self + 0x114)); i++) {
+            const uint32_t capsule = R32(self + 0x110) + 0x7c * i;
+            auto F = [capsule](uint32_t o) { return *Ptr<float>(capsule + o); };
+            const float length = F(0x78), radius = F(0x74);
+            float x = F(0xc), y = F(0x10), z = F(0x14);
+            if (!(length == zero)) {  // the point of the axis nearest to the particle
+                const float a = F(0x34), b = F(0x38), q = F(0x3c), w = F(0x40);
+                const float dz = at[2] - z, dx = at[0] - x, dy = at[1] - y;
+                const float ux = (a * q + b * w) * k, uy = (q * w - a * b) * k, uz = one - (q * q + b * b) * k;
+                float t = uz * dz + uy * dy;
+                t = t + ux * dx;
+                if (0.0f > t) t = 0.0f;
+                if (t > length) t = length;
+                x = ux * t + x, y = uy * t + y, z = uz * t + z;
+            }
+            const float dx = at[0] - x, dy = at[1] - y, dz = at[2] - z;
+            float d2 = dz * dz + dy * dy;
+            d2 = d2 + dx * dx;
+            if (!(radius * radius > d2)) continue;
+            const double root = X87PrecisionCW(c->fpu_cw, sqrt(double(d2)));
+            const float scale = float(X87PrecisionCW(c->fpu_cw, double(radius) / root));
+            at[0] = dx * scale + x, at[1] = dy * scale + y, at[2] = dz * scale + z;
+        }
+    }
+    if (g_math_check) {
+        const float now[3] = {at[0], at[1], at[2]};
+        memcpy(at, before, 12);
+        t_original[15] = true;
+        f_005540f0(c);
+        t_original[15] = false;
+        Count(15, memcmp(at, now, 12) != 0);
+        return 1;
+    }
+    c->esp += 8;
+    return 1;
+}
+
+// f_0090dd30(area, x0, y0, x1, y1, self, a7, _, a9 hit, a10, a11, a12, radius): the walk test against the area's
+// creatures, sorted by x (f_00896760 finds the first): those whose circle meets the segment are asked f_0090b990, which
+// is pure but for *hit. The compares are the original's (false for NaN), the distances x87 under its control word.
+namespace {
+uint32_t WalkObjects(Ctx* c, uint32_t esp) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    auto F = [](uint32_t a) { return *Ptr<float>(a); };
+    auto FW = [](uint32_t a, float v) { *Ptr<float>(a) = v; };
+    const uint16_t cw = c->fpu_cw;
+    auto r = [cw](double v) { return X87PrecisionCW(cw, v); };
+    const uint32_t area = R32(esp + 4), self = R32(esp + 0x18), a7 = R32(esp + 0x1c), hit = R32(esp + 0x24),
+                   a10 = R32(esp + 0x28);
+    const float x0 = F(esp + 8), y0 = F(esp + 0xc), x1 = F(esp + 0x10), y1 = F(esp + 0x14);
+    if (x1 == x0 && y1 == y0) return 1;
+    if (!self) return 0;
+    // f_007cdf30(x, 2): the radius at x+18, scaled if x+10 is set
+    auto radiusOf = [&F](uint32_t info) {
+        float v = F(info + 0x18);
+        if (R32(info + 0x10)) v = v * F(0x00c50bb0);
+        return v;
+    };
+    float radius = F(esp + 0x34);
+    if (radius == F(0x00b41e88)) radius = radiusOf(self);
+    const float pad = radius + F(0x00b41e60);
+    const uint32_t id1 = R32(self + 0x30), id2 = R32(self + 0x34);
+    const float dy = y1 - y0, dx = x1 - x0;
+    const float maxx = x1 > x0 ? x1 : x0, minx = x0 > x1 ? x1 : x0, maxy = y1 > y0 ? y1 : y0, miny = y0 > y1 ? y1 : y0;
+    float m = 0, at0 = 0, k = 0;
+    if (dx != 0) {
+        m = dy / dx;
+        const double m2 = r(double(m) * double(m));
+        at0 = y0 - m * x0;
+        k = float(r(sqrt(r(1.0 / r(m2 + 1.0)))));
+    }
+    // the direction, normalized with rsqrtss into a local nothing reads; its first run makes two constants
+    if ((R32(0x00c51670) & 3) != 3) {
+        FW(esp - 0x18, dx), FW(esp - 0x14, dy), FW(esp - 0x10, 0.0f);
+        c->esp = esp - 0x64;
+        W32(c->esp -= 4, esp - 0x18);
+        W32(c->esp -= 4, esp - 0xc);
+        W32(c->esp -= 4, 0x0090dea2u);
+        f_00419070(c);
+    }
+    const uint32_t items = R32(area + 0x4bc), objects = R32(area + 0x4ac), ids = R32(area + 0x49c);
+    const float from = minx - pad;
+    int32_t lo = 1, hi = items ? int32_t(R32(area + 0x4c0) - items) : 0;  // f_00896760: the first with x >= from
+    int32_t first = -1;
+    while (items && lo <= hi) {
+        const int32_t mid = (lo + hi) / 2;
+        const float x = F(R32(objects + 4 * R8(items + mid - 1)) + 0x154c);
+        if (from > x) lo = mid + 1;
+        else if (x > from) hi = mid - 1;
+        else {
+            first = mid - 1;
+            break;
+        }
+    }
+    uint32_t i = uint32_t(first >= 0 ? first : lo - 1);
+    const uint32_t count = ids ? uint32_t(int32_t(R32(area + 0x4a0) - ids) >> 2) : 0;
+    for (; i < count; i++) {
+        const uint32_t id = R32(R32(area + 0x49c) + 4 * R8(R32(area + 0x4bc) + i));
+        if (id == id1) continue;
+        const uint32_t object = R32(R32(area + 0x4ac) + 4 * R8(R32(area + 0x4bc) + i));
+        const uint32_t place = R32(object + 0x350) + 0x18;
+        const float px = F(place), py = F(place + 4);
+        if (px > maxx + pad) break;
+        if (miny - pad > py || py > maxy + pad) continue;
+        if (!R32(esp + 0x30)) {
+            if (id == id2) continue;
+            const uint32_t list = R32(self + 0x38);
+            bool excluded = false;  // f_005bb320 counts them
+            for (int32_t j = 0; !excluded && j < int32_t(R32(self + 0x3c)); j++) excluded = R32(list + 4 * j) == id;
+            if (excluded) continue;
+        }
+        if (R32(esp + 0x2c) && R32(R32(object + 0x768) + 0xc)) continue;
+        const double R = r(double(radiusOf(R32(object + 0x768))) + double(radius));
+        const double R2 = r(R * R);
+        if (!(dx != 0)) {  // a segment along y
+            const float limit = float(R2);
+            if (miny >= py) {
+                const float a = minx - px, b = miny - py;
+                const float d2 = a * a + b * b;
+                if (!(limit >= d2)) continue;
+            } else if (py >= maxy) {
+                const float a = maxx - px, b = maxy - py;
+                const float d2 = a * a + b * b;
+                if (!(limit >= d2)) continue;
+            } else {
+                const float reach = float(R);
+                if (!(px >= minx - reach) || !(reach + maxx >= px)) continue;
+            }
+        } else {
+            const float line = px * m + at0, off = py - line;
+            const double across = r(double(float(fabs(double(off)))) * double(k));
+            if (!(R > across)) continue;
+            const float e = float(across);
+            float s = line > py ? -1.0f : 1.0f;
+            s = s * e;
+            s = s * k;
+            s = s * m;
+            const float cx = s + px;
+            const double half = r(sqrt(r(R2 - r(across * across))));
+            const float h = float(r(double(k) * half));
+            const float low = cx - h, high = h + cx;
+            if (!(low >= minx) && !(high >= minx)) continue;
+            if (!(maxx >= low) && !(maxx >= high)) continue;
+        }
+        // f_0090b990(self, {px, py, 0}, id, x0, y0, R, a7, a10, hit): stdcall
+        c->esp = esp - 0x64;
+        W32(c->esp -= 4, hit);
+        W32(c->esp -= 4, a10);
+        W32(c->esp -= 4, a7);
+        c->esp -= 12;
+        FW(c->esp + 8, float(R)), FW(c->esp + 4, y0), FW(c->esp, x0);
+        W32(c->esp -= 4, id);
+        c->esp -= 12;
+        FW(c->esp, px), FW(c->esp + 4, py), FW(c->esp + 8, 0.0f);
+        W32(c->esp -= 4, self);
+        c->ecx = area;
+        W32(c->esp -= 4, 0x0090e10eu);
+        f_0090b990(c);
+        if (!c->eax) return 0;
+    }
+    if (hit) W32(hit, 0x7f000000u);
+    return 1;
+}
+}  // namespace
+
+extern "C" int GateWalkObjects(Ctx* c) {
+    if (t_original[16]) return 0;
+    const uint32_t esp = c->esp, hit = R32(esp + 0x24), before = hit ? R32(hit) : 0;
+    const uint32_t found = WalkObjects(c, esp);
+    c->esp = esp;
+    if (g_math_check) {  // the pure test f_0090b990 runs twice
+        const uint32_t now = hit ? R32(hit) : 0;
+        if (hit) W32(hit, before);
+        t_original[16] = true;
+        f_0090dd30(c);
+        t_original[16] = false;
+        Count(16, c->eax != found || (hit && R32(hit) != now));
+        return 1;
+    }
+    c->eax = found;
+    c->esp = esp + 4;
+    return 1;
+}
+
+// f_007a3dd0(node, out): searches an animation's node tree, depth first, for a node "ORIGIN" that moves: its position
+// key farthest from the start (the first of equal ones) gives a new 0x38-byte object with that distance and the key's
+// time. It asked _stricmp through the import table at every node, and took the lengths through x87.
+namespace {
+struct Origin {
+    float length, time;
+};
+bool FindOrigin(uint32_t node, uint16_t cw, const SameName& same, Origin& found) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    auto F = [](uint32_t a) { return *Ptr<float>(a); };
+    auto r = [cw](double v) { return X87PrecisionCW(cw, v); };
+    auto still = [](float v) { return 0.001f > v && v > -0.001f; };  // false for NaN
+    const int32_t count = int32_t(R32(node + 0x6c));
+    for (int32_t i = 0; i < count; i++) {
+        const uint32_t child = R32(R32(node + 0x68) + 4 * i);
+        if (same(child + 0x20) && int32_t(R32(child + 0x78)) > 0) {
+            const uint32_t track = R32(child + 0x74), stride = (R8(track + 0xa) & 0xf0) == 0x10 ? 36 : 12;
+            const int32_t keys = *Ptr<uint16_t>(track + 4);
+            uint32_t at = R32(child + 0x80) + 4 * *Ptr<uint16_t>(track + 8);
+            float max = 0, x = 0, y = 0;
+            for (int32_t k = 0; k < keys; k++, at += stride) {
+                const float px = F(at), py = F(at + 4);
+                const double length = r(sqrt(r(r(double(px) * px) + r(double(py) * py))));
+                if (!(length > max) || (still(px) && still(py))) continue;
+                max = float(length), x = px, y = py;
+                found = {max, F(R32(child + 0x80) + 4 * (*Ptr<uint16_t>(track + 6) + k))};
+            }
+            if (!(still(x) && still(y))) return true;
+        }
+        if (FindOrigin(R32(R32(node + 0x68) + 4 * i), cw, same, found)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+extern "C" int GateOriginTrack(Ctx* c) {
+    if (t_original[17]) return 0;
+    const uint32_t esp = c->esp, node = R32(esp + 4), out = R32(esp + 8);
+    Origin found{};
+    const bool moves = FindOrigin(node, c->fpu_cw, SameName(0x00b4cde0), found);
+    if (g_math_check) {
+        t_original[17] = true;
+        f_007a3dd0(c);
+        t_original[17] = false;
+        const uint32_t made = moves ? R32(out) : 0;
+        Count(17, ((c->eax & 0xff) != 0) != moves ||
+                      (moves && (!made || memcmp(Ptr<float>(made + 4), &found.length, 4) || memcmp(Ptr<float>(made + 8), &found.time, 4))));
+        return 1;
+    }
+    uint32_t made = 0;
+    if (moves) {
+        c->esp = esp - 0x40;
+        W32(c->esp -= 4, 0x38);
+        W32(c->esp -= 4, 0x007a3fccu);
+        f_00401000(c);  // operator new
+        c->esp = esp;
+        if ((made = c->eax)) {
+            W32(made, 0x00bbfb14u);
+            W32(made + 0x34, 0);
+            const uint32_t fill = R32(0x00ee6a54u);
+            for (uint32_t at = 4; at <= 0x30; at += 4) W32(made + at, fill);
+        }
+        W32(out, made);
+        *Ptr<float>(made + 4) = found.length;
+        *Ptr<float>(made + 8) = found.time;
+    }
+    c->eax = moves ? (made & ~0xffu) | 1 : 0;
+    c->esp = esp + 4;
     return 1;
 }

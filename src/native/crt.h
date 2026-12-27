@@ -23,6 +23,7 @@ void RemapGuestFile(uint32_t guest_file, FILE* f);  // null drops the entry and 
 uint32_t OpenGuestFile(const char* name, const char* mode);
 int32_t& Errno();
 uint32_t ErrnoAddr();
+uint32_t StrTok(uint32_t s, const char* delim);  // msvcrt strtok
 uint32_t WriteTm(const struct tm& t);
 struct tm ReadTm(uint32_t a);
 void StatTo64(Ctx* c, const std::string& guest_path, uint32_t out);

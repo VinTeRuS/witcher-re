@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <pthread.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -222,6 +223,28 @@ std::string HostPath(const char* win_path) {
     return host;
 }
 
+// Adventures: a *.adv of C:\Users\Public\Documents\The Witcher may also lie in the game folder (players cannot
+// always put files into native_c on Android). Reading only: writing and deleting go to HostPath.
+static bool IsAdv(const char* name) {
+    const size_t n = strlen(name);
+    return n >= 4 && strcasecmp(name + n - 4, ".adv") == 0;
+}
+static const char kAdvDir[] = "C:\\Users\\Public\\Documents\\The Witcher";
+
+std::string HostReadPath(const char* win_path) {
+    std::string host = HostPath(win_path);
+    // The game also asks for the folder itself before it lists it.
+    const bool file = IsAdv(win_path);
+    if (!file && !strcasestr(win_path, "The Witcher")) return host;
+    const std::string full = FullGuestPath(win_path);
+    const size_t slash = full.find_last_of('\\');
+    if (strcasecmp(file ? full.substr(0, slash).c_str() : full.c_str(), kAdvDir) != 0) return host;
+    if (access(host.c_str(), R_OK) == 0) return host;
+    if (!file) return g_game_dir;
+    const std::string other = std::string(g_game_dir) + "/" + MatchCase(g_game_dir, full.substr(slash + 1));
+    return access(other.c_str(), R_OK) == 0 ? other : host;
+}
+
 // Read statistics for the perf line: the engine streams music and speech from the archives with synchronous reads
 // on its I/O thread, so slow storage (shared storage goes through FUSE) shows up as audio dropouts.
 struct IoStats {
@@ -325,6 +348,7 @@ struct Find : KObject {
     Find() : KObject(KType::Find) {}
     std::string dir, pattern;
     std::vector<std::string> names;
+    std::set<std::string> from_game;  // names that lie in the game folder, not in dir (*.adv)
     size_t next = 0;
 };
 
@@ -373,7 +397,7 @@ bool FindNextMatch(Find* f, uint32_t out) {
     while (f->next < f->names.size()) {
         const std::string& n = f->names[f->next++];
         if (fnmatch(f->pattern.c_str(), n.c_str(), FNM_CASEFOLD) == 0) {
-            FillFindData(out, f->dir, n);
+            FillFindData(out, f->from_game.count(n) ? std::string(g_game_dir) : f->dir, n);
             return true;
         }
     }
@@ -449,8 +473,13 @@ std::recursive_mutex* CriticalSectionSlow(uint32_t cs) {
 // The mapping never changes (DeleteCriticalSection keeps the mutex), so each thread caches its lookups.
 std::recursive_mutex* CriticalSection(uint32_t cs) {
     thread_local std::unordered_map<uint32_t, std::recursive_mutex*> cache;
+    // direct-mapped front: the hashed lookup alone was 1 % of the main thread
+    thread_local struct { uint32_t cs; std::recursive_mutex* m; } last[256];
+    auto& e = last[(cs >> 2 ^ cs >> 10) & 255];
+    if (e.cs == cs && e.m) return e.m;
     auto& m = cache[cs];
     if (!m) m = CriticalSectionSlow(cs);
+    e = {cs, m};
     return m;
 }
 
@@ -736,6 +765,9 @@ K(CreateThread) {
         GuestThread* g = AttachThread(stack);
         tl_thread = t;
         t->host_tid = int(gettid());
+        char name[16];  // the perf line sums CPU time by name: without one they all carry the creator's
+        snprintf(name, sizeof name, "g-%08x", start);
+        pthread_setname_np(pthread_self(), name);
 #ifdef __ANDROID__
         cpu_set_t all;  // not the creator's cores (PinToBigCores)
         memset(&all, 0xff, sizeof all);
@@ -1037,7 +1069,6 @@ K(CloseHandle) {
 K(CreateFileA) {
     const char* name = Str(Arg(c, 0));
     uint32_t access = Arg(c, 1), disposition = Arg(c, 4);
-    std::string host = HostPath(name);
     int flags = 0;
     bool write = (access & 0x40000000u) || (access & 0x10000000u);  // GENERIC_WRITE / GENERIC_ALL
     bool read = (access & 0x80000000u) || (access & 0x10000000u) || !write;
@@ -1049,6 +1080,7 @@ K(CreateFileA) {
         case 4: flags |= O_CREAT; break;            // OPEN_ALWAYS
         case 5: flags |= O_TRUNC; break;            // TRUNCATE_EXISTING
     }
+    const std::string host = !write && disposition == 3 ? HostReadPath(name) : HostPath(name);  // 3: OPEN_EXISTING
     struct stat st;
     bool existed = stat(host.c_str(), &st) == 0;
     if (existed && S_ISDIR(st.st_mode)) {
@@ -1259,7 +1291,7 @@ K(MoveFileA) {
     Return(c, r == 0, 2);
 }
 K(CopyFileA) {
-    std::string from = HostPath(Str(Arg(c, 0))), to = HostPath(Str(Arg(c, 1)));
+    std::string from = HostReadPath(Str(Arg(c, 0))), to = HostPath(Str(Arg(c, 1)));
     struct stat st;
     if (Arg(c, 2) && stat(to.c_str(), &st) == 0) {
         SetLastError(ERROR_FILE_EXISTS);
@@ -1280,7 +1312,7 @@ K(CopyFileA) {
 }
 K(GetFileAttributesA) {
     struct stat st;
-    if (stat(HostPath(Str(Arg(c, 0))).c_str(), &st) != 0) {
+    if (stat(HostReadPath(Str(Arg(c, 0))).c_str(), &st) != 0) {
         SetLastError(ErrnoToWin(errno));
         Return(c, 0xffffffffu, 1);
         return;
@@ -1307,6 +1339,23 @@ K(FindFirstFileA) {
     if (DIR* d = opendir(f->dir.c_str())) {
         while (dirent* e = readdir(d)) f->names.push_back(e->d_name);
         closedir(d);
+    }
+    // Any pattern: the game lists *.adv for the menu, then finds the chosen module through *.*.
+    if (strcasecmp(full.substr(0, slash).c_str(), kAdvDir) == 0) {
+        if (DIR* d = opendir(g_game_dir)) {
+            while (dirent* e = readdir(d)) {
+                if (!IsAdv(e->d_name)) continue;
+                auto same = std::find_if(f->names.begin(), f->names.end(),
+                                         [e](const std::string& n) { return strcasecmp(n.c_str(), e->d_name) == 0; });
+                if (same != f->names.end()) {
+                    if (access((f->dir + "/" + *same).c_str(), R_OK) == 0) continue;  // the native_c one wins
+                    f->names.erase(same);
+                }
+                f->names.push_back(e->d_name);
+                f->from_game.insert(e->d_name);
+            }
+            closedir(d);
+        }
     }
     if (!FindNextMatch(f, Arg(c, 1))) {
         if (trace_find) Log("  not found: dir %s (%zu entries) pattern %s errno %d", f->dir.c_str(), f->names.size(), f->pattern.c_str(), errno);
@@ -1379,7 +1428,7 @@ K(DeviceIoControl) {
 K(OpenFile) {
     // OFSTRUCT-based open; the engine only probes for existence (OF_EXIST).
     struct stat st;
-    bool exists = stat(HostPath(Str(Arg(c, 0))).c_str(), &st) == 0;
+    bool exists = stat(HostReadPath(Str(Arg(c, 0))).c_str(), &st) == 0;
     Return(c, exists ? 1 : 0xffffffffu, 3);
 }
 

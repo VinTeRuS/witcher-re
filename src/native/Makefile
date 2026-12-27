@@ -33,7 +33,9 @@ OUT ?= ../../build/android/$(ABI)
 # arm64: ARMv8.2 + RCpc (Cortex-A55/A76/X1 and newer, i.e. phones from 2019 on): LDAPR for the TSO acquire loads,
 # inline LSE atomics. ARM_ARCH=armv8-a builds for older cores (Cortex-A53/A73), with outline atomics.
 ARM_ARCH ?= armv8.2-a+rcpc
-TARGET_FLAGS := -fPIC $(if $(filter arm64-v8a,$(ABI)),-march=$(ARM_ARCH) -mtune=cortex-a76 \
+# Real ELF TLS (the NDK's default below API 29 is a __emutls_get_address call per access); the app needs API 29
+# anyway. Not initial-exec: System.loadLibrary has no static TLS for it.
+TARGET_FLAGS := -fPIC -fno-emulated-tls $(if $(filter arm64-v8a,$(ABI)),-march=$(ARM_ARCH) -mtune=cortex-a76 \
                 $(if $(filter armv8-a,$(ARM_ARCH)),-moutline-atomics))
 RECOMP_OPT := -O2
 # arm64 is weakly ordered: guest memory accesses get x86-like ordering (runtime.h RECOMP_TSO); tso=0 to measure.
@@ -43,7 +45,7 @@ RECOMP_EXTRA := $(if $(filter 1,$(TSO)),-DRECOMP_TSO)
 # where they are common are listed in tools/recomp/game.py. The DLLs (codecs, packed data) keep the test.
 TSO_FAULT ?= 1
 DEP_INCLUDES := -I$(DEPS)/include
-LDFLAGS := -shared -Wl,-Bsymbolic -static-libstdc++ -Wl,--no-undefined -L$(DEPS)/lib -ldxvk_d3d9 -lSDL2 -llog -landroid
+LDFLAGS := -shared -fno-emulated-tls -Wl,-Bsymbolic -static-libstdc++ -Wl,--no-undefined -L$(DEPS)/lib -ldxvk_d3d9 -lSDL2 -llog -landroid
 # Adreno: Turnip and libadrenotools from android/build-turnip.sh (arm64 only; built without them otherwise).
 TURNIP ?= $(HOME)/witcher-re-data/android-turnip
 ifneq ($(and $(filter arm64-v8a,$(ABI)),$(wildcard $(TURNIP)/lib/libadrenotools.a)),)
@@ -87,6 +89,16 @@ CXXFLAGS += -ffunction-sections
 PGO_KEEP_SPEED := $(if $(filter android,$(PLATFORM)),-mllvm -pgso=false)
 RECOMP_EXTRA += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date $(PGO_KEEP_SPEED)
 CXXFLAGS += -fprofile-instr-use=$(abspath $(PGO_DATA)) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date $(PGO_KEEP_SPEED)
+# Cold blocks of a function go to .text.split.*: 30-45 % less code in the hot part of the big recompiled functions.
+ifneq ($(filter arm64-v8a,$(ABI)),)
+RECOMP_EXTRA += -fsplit-machine-functions
+CXXFLAGS += -fsplit-machine-functions
+endif
+# The code a gameplay frame runs, laid out together: tools/symbol_order.py. Outside the repository like PGO_DATA.
+ORDER ?= $(HOME)/witcher-re-data/android.order
+ifneq ($(and $(filter android,$(PLATFORM)),$(wildcard $(ORDER))),)
+LDFLAGS += -Wl,--symbol-ordering-file=$(ORDER) -Wl,--no-warn-symbol-ordering
+endif
 OUT := $(OUT)-pgo
 endif
 
@@ -97,7 +109,7 @@ endif
 
 SRCS := main.cpp memory.cpp loader.cpp imports.cpp runtime.cpp thread.cpp kernel32.cpp msvcrt.cpp user32.cpp \
         advapi32.cpp misc.cpp d3d9.cpp input.cpp dinput.cpp gamepad.cpp config.cpp watchdog.cpp vulkan_driver.cpp \
-        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp strcmp.cpp scene_gate.cpp
+        perf_hint.cpp eh.cpp stubs.cpp dsound.cpp profiler.cpp winext.cpp witcher_imports.cpp crt80.cpp win32_extra.cpp debug.cpp scene.cpp anim.cpp strcmp.cpp scene_gate.cpp guinav.cpp
 EXTRA_IMAGES := d3dx9_35 msvcp80 commonlibs mss32 binkw32 mssmp3 mssogg mssdsp
 GEN := $(wildcard $(RECOMP_DIR)/*.c)
 GENX := $(foreach i,$(EXTRA_IMAGES),$(wildcard ../../build/recomp/$(i)/*.c))

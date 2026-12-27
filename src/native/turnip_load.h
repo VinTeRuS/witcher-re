@@ -9,6 +9,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace native {
@@ -18,7 +19,7 @@ namespace native {
 inline std::string ProbeDevice(PFN_vkGetInstanceProcAddr gipa, const char* driver, std::string& report,
                         uint32_t* api_version = nullptr, VkDriverId* driver_id = nullptr,
                         uint32_t* driver_version = nullptr, uint32_t* vendor = nullptr) {
-    char line[256];
+    char line[384];
     auto create = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
     if (!create) {
         snprintf(line, sizeof(line), "vulkan: %s has no vkCreateInstance", driver);
@@ -64,6 +65,19 @@ inline std::string ProbeDevice(PFN_vkGetInstanceProcAddr gipa, const char* drive
         snprintf(line, sizeof(line), "vulkan: %s sees %s (Vulkan %u.%u.%u, driver %08x, vendor %04x device %08x)",
                  driver, p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),
                  VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion, p.vendorID, p.deviceID);
+        // The driver's own word on compressed textures: DXVK's "not supported" may be DXVK's, not the driver's.
+        auto features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(gipa(instance, "vkGetPhysicalDeviceFeatures"));
+        auto format = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(
+            gipa(instance, "vkGetPhysicalDeviceFormatProperties"));
+        if (features && format) {
+            VkPhysicalDeviceFeatures f{};
+            features(device, &f);
+            VkFormatProperties bc3{};
+            format(device, VK_FORMAT_BC3_UNORM_BLOCK, &bc3);
+            const size_t n = strlen(line);
+            snprintf(line + n, sizeof(line) - n, " textureCompressionBC %u, ASTC_LDR %u, BC3 optimal %x",
+                     f.textureCompressionBC, f.textureCompressionASTC_LDR, bc3.optimalTilingFeatures);
+        }
     } else {
         snprintf(line, sizeof(line), "vulkan: %s vkEnumeratePhysicalDevices -> %d, %u device(s)", driver, r, count);
     }

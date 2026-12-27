@@ -1,6 +1,7 @@
 // The effect layer of the call queue (d3dx_thread, needs d3d_thread; both on by default, 0 turns off): the exe's ID3DXEffect setters and Begin/End
 // are recorded into the same ring and run by the worker, which then also makes the device calls under them. The
-// parameter queries only read what is fixed at creation and run at once; every other method drains the ring first.
+// parameter queries only read what is fixed at creation and run at once; every other method drains the ring first
+// (except a Release that does not free the effect).
 namespace native {
 namespace {
 
@@ -62,8 +63,13 @@ bool FxCall(Ctx* c, FxId id, ImportFn real) {
     const uintptr_t self = ThreadSelf();
     if (!g_fx_mode || self == g_q_worker.load(std::memory_order_relaxed) || R32(c->esp) >= 0x10000000u) return false;  // d3dx calling itself
     if (id < kFxQueued) g_fx_real[id] = real;
+    // A Release that is not the last one only counts down (ID3DXEffect keeps the count at +0x30, no queued call touches
+    // it): the effect, its technique and its passes stay. The game makes one or two a frame.
+    if (id == kFxRelease && R32(R32(c->esp + 4) + 0x30) >= 2) return false;
     if (g_q_producer.load(std::memory_order_relaxed) != self || id >= kFxQueued) {
-        g_fx_stale.store(true);  // any method not recorded here: forget, the next Begin of each effect waits
+        // What is remembered below changes by SetTechnique, by an effect's end (a new one may get its address) and by
+        // other threads; the producer's getters and other methods only need the ring empty.
+        if (id == kFxRelease || g_q_producer.load(std::memory_order_relaxed) != self) g_fx_stale.store(true);
         QDrain();
         return false;
     }
@@ -72,7 +78,7 @@ bool FxCall(Ctx* c, FxId id, ImportFn real) {
     for (int i = 0; i < s.args; ++i) a[i] = Arg(c, i);
     // A handle below 2 GiB is a parameter name in the game's memory, which it may reuse at once.
     if (id <= kFxSetTechnique && a[1] && a[1] < 0x80000000u) {
-        g_fx_stale.store(true);  // SetTechnique by name among them
+        if (id == kFxSetTechnique) g_fx_stale.store(true);  // by name: which technique is current is not known
         QDrain();
         return false;
     }
@@ -91,6 +97,15 @@ bool FxCall(Ctx* c, FxId id, ImportFn real) {
             QDrain();
             real(c);
             if (SUCCEEDED(HRESULT(c->eax)) && out) g_fx_passes[key] = R32(out);
+            return true;
+        }
+        static const bool check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
+        if (check) {  // ask d3dx itself as well and hand the game its answer
+            static uint64_t n = 0, differ = 0;
+            QDrain();
+            real(c);
+            differ += FAILED(HRESULT(c->eax)) || R32(out) != it->second;
+            if (!(n++ & 1023)) Log("math check: effect passes %llu/%llu differ", (unsigned long long)differ, (unsigned long long)n);
             return true;
         }
         W32(out, it->second);

@@ -248,6 +248,12 @@ std::string GpuModel() {
     return buf;
 }
 
+// Adreno 610 to 619 ("Adreno619v2", not "Adreno6100"): DeviceLibs.java loads DXVK 1.9 there, same rule.
+bool Adreno61x(const std::string& model) {
+    return model.rfind("Adreno61", 0) == 0 && isdigit(static_cast<unsigned char>(model[8])) &&
+           !isdigit(static_cast<unsigned char>(model[9]));
+}
+
 // Crash guard (working directory = the app's files folder): while a Turnip run has not yet reached
 // VulkanDriverConfirm, a crash (the crash handler calls VulkanDriverCrashed) writes turnip_failed, and auto mode then
 // uses the system driver for this build, unless that driver cannot run the game anyway (Vulkan < 1.3: nothing to
@@ -311,6 +317,8 @@ void VulkanDriverCrashed() {
 
 void SelectVulkanDriver() {
     g_dxvk2_pending = !DxvkLegacy();
+    // Adreno 61x: a 1.9 crash counts on Turnip too, or DeviceLibs.java would load 1.9 again at every start
+    if (Dxvk19() && Adreno61x(GpuModel())) g_dxvk19_pending = true;
     const std::string mode = Setting("vulkan_driver", "auto");
     const bool adreno = access("/dev/kgsl-3d0", F_OK) == 0;  // Qualcomm's GPU kernel driver
     // The user's driver from the launcher (Turnip, or PanVK on a Mali) is tried on any GPU; the bundled Turnip only on Adreno.
@@ -380,7 +388,12 @@ void SelectVulkanDriver() {
     const bool a8 = model.rfind("Adreno8", 0) == 0;
     const char* order_a8[] = {"libvulkan_purple.so", "libvulkan_freedreno_next.so", "libvulkan_freedreno.so"};
     const char* order[] = {"libvulkan_freedreno.so", "libvulkan_freedreno_next.so"};
-    for (const char* file : a8 ? std::vector<const char*>(order_a8, order_a8 + 3) : std::vector<const char*>(order, order + 2)) {
+    // Adreno 61x: T30 first (with DXVK 1.9 the picture was right only on it), unless 1.9 crashed here before.
+    const bool a61x = Adreno61x(model) && access("dxvk19_failed", F_OK) != 0;
+    const char* order_61x[] = {"libvulkan_purple.so", "libvulkan_freedreno.so", "libvulkan_freedreno_next.so"};
+    for (const char* file : a8     ? std::vector<const char*>(order_a8, order_a8 + 3)
+                            : a61x ? std::vector<const char*>(order_61x, order_61x + 3)
+                                   : std::vector<const char*>(order, order + 2)) {
         if (adreno && access((hooks + file).c_str(), F_OK) == 0) drivers.push_back({hooks, hooks, file, false});
     }
     // Mesa (Turnip, PanVK) keeps compiled shaders on disk, but finds no folder for them in an app: HOME and

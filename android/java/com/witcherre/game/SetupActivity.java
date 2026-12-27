@@ -123,6 +123,90 @@ public class SetupActivity extends Activity {
             return;
         }
         File shared2 = found == app ? null : shared;
+        if (!showStorage(found, shared2)) start(shared2);
+    }
+
+    /** What FolderRepair found, kept until the player has seen it. */
+    private static FolderRepair repair;
+    /** The same for the native log. */
+    private static String storageNote;
+    private android.app.AlertDialog storageDialog;
+
+    /**
+     * Folders and settings files that another app (a file manager) created in the data folder are moved aside before
+     * the game starts. True when a dialog says so (or that it failed); its button goes on with the start.
+     */
+    private boolean showStorage(File gameFiles, File gameDir) {
+        if (storageDialog != null) storageDialog.dismiss();
+        File data = getExternalFilesDir(null);  // null: storage not mounted
+        if (data == null || GameActivity.running) return false;
+        if (repair == null) repair = new FolderRepair();
+        repair.run(data);
+        if (repair.moved.isEmpty() && repair.failed.isEmpty() && repair.saves.isEmpty()) return false;
+        storageNote = "moved " + repair.moved + ", cannot use " + repair.failed + ", unreadable saves in " + repair.saves;
+        String in = data.getAbsolutePath();
+        String game = gameFiles.getAbsolutePath();
+        StringBuilder m = new StringBuilder();
+        if (!repair.moved.isEmpty()) {
+            String list = String.join("\n", repair.moved);
+            if (repair.failed.isEmpty()) {
+                m.append(Lang.tr("Settings and saves work again. ", "Настройки и сохранения снова работают. ",
+                        "Налаштування та збереження знову працюють. "));
+            }
+            m.append(Lang.tr(
+                    "Another app had created these in " + in + ", so the game could not "
+                    + "use them. They are kept under a new name:\n" + list + "\nWhat the game could "
+                    + "read was copied back, the rest is only there. .adv files go into the game folder next to System and Data: " + game,
+                    "Эти папки или файлы в " + in + " создало другое приложение, "
+                    + "и игра не могла ими пользоваться. Они сохранены под новым именем:\n" + list + "\nВсё, что игра "
+                    + "смогла прочитать, скопировано обратно, остальное только там. Файлы .adv кладите в папку игры рядом с System и "
+                    + "Data: " + game,
+                    "Ці теки або файли в " + in + " створив інший застосунок, "
+                    + "і гра не могла ними користуватися. Їх збережено під новою назвою:\n" + list + "\nУсе, що гра "
+                    + "змогла прочитати, скопійовано назад, решта лише там. Файли .adv кладіть у теку гри поруч із System і "
+                    + "Data: " + game)).append("\n\n");
+        }
+        if (!repair.failed.isEmpty()) {
+            String list = String.join("\n", repair.failed);
+            m.append(Lang.tr(
+                    "The game cannot use these in " + in + ":\n" + list + "\nAnother app created them, so settings, "
+                    + "saves and adventures in them do not work. Move them away or delete them with the same file "
+                    + "manager and start the game again. .adv files go into the game folder next to System and Data: "
+                    + game,
+                    "Игра не может пользоваться этим в " + in + ":\n" + list + "\nЭто создано другим приложением, поэтому "
+                    + "настройки, сохранения и приключения там не работают. Уберите или удалите это тем же файловым "
+                    + "менеджером и запустите игру снова. Файлы .adv кладите в папку игры рядом с System и Data: " + game,
+                    "Гра не може користуватися цим у " + in + ":\n" + list + "\nЦе створив інший застосунок, тому "
+                    + "налаштування, збереження та пригоди там не працюють. Приберіть або видаліть це тим самим файловим "
+                    + "менеджером і запустіть гру знову. Файли .adv кладіть у теку гри поруч із System і Data: " + game))
+                    .append("\n\n");
+        }
+        if (!repair.saves.isEmpty()) {
+            String list = String.join("\n", repair.saves);
+            m.append(Lang.tr(
+                    "The game cannot read some saves in " + in + ":\n" + list + "\nAnother app put them there. They are "
+                    + "left as they are.",
+                    "Игра не может прочитать часть сохранений в " + in + ":\n" + list + "\nИх положило туда другое "
+                    + "приложение. Они оставлены как есть.",
+                    "Гра не може прочитати частину збережень у " + in + ":\n" + list + "\nЇх поклав туди інший "
+                    + "застосунок. Їх залишено як є."));
+        }
+        String button = repair.failed.isEmpty() && repair.saves.isEmpty() ? "OK"
+                : Lang.tr("Start anyway", "Всё равно запустить", "Усе одно запустити");
+        storageDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(Lang.tr("Files of another app", "Файлы другого приложения", "Файли іншого застосунку"))
+                .setMessage(m.toString().trim())
+                .setPositiveButton(button, (d, w) -> {
+                    repair = null;
+                    start(gameDir);
+                })
+                .setCancelable(false)
+                .show();
+        return true;
+    }
+
+    /** The rest of the start: what happened last time, then the game. */
+    private void start(File shared2) {
         if (showExitCode(shared2)) return;
         if (crashedLastTime()) {
             new android.app.AlertDialog.Builder(this)
@@ -215,6 +299,7 @@ public class SetupActivity extends Activity {
             // the bundled drivers are used
         }
         try {
+            if (storageNote != null) Os.setenv("WITCHERRE_STORAGE", storageNote, true);
             Os.setenv("WITCHERRE_SETUP", "1", true);  // tells GameActivity that the env above was set in this process
         } catch (ErrnoException ignored) {
         }
