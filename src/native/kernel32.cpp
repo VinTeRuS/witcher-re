@@ -111,17 +111,29 @@ std::string HostRootFor(char drive) {
 std::string MatchCase(const std::string& dir, const std::string& name) {
     struct stat st;
     if (stat((dir + "/" + name).c_str(), &st) == 0) return name;
-    DIR* d = opendir(dir.c_str());
-    if (!d) return name;
-    std::string found = name;
-    while (dirent* e = readdir(d)) {
-        if (strcasecmp(e->d_name, name.c_str()) == 0) {
-            found = e->d_name;
-            break;
-        }
+    // The folder's names are kept until it changes: the game asks for many files it does not have, and on a phone's
+    // shared storage reading a whole folder for each of them took over 10 s of a start.
+    struct Folder {
+        timespec changed{};
+        std::vector<std::string> names;
+    };
+    static std::mutex mutex;
+    static std::unordered_map<std::string, Folder> folders;
+    if (stat(dir.c_str(), &st) != 0) return name;
+    std::lock_guard<std::mutex> lock(mutex);
+    Folder& f = folders[dir];
+    if (f.names.empty() || f.changed.tv_sec != st.st_mtim.tv_sec || f.changed.tv_nsec != st.st_mtim.tv_nsec) {
+        DIR* d = opendir(dir.c_str());
+        if (!d) return name;
+        f.names.clear();
+        while (dirent* e = readdir(d)) f.names.push_back(e->d_name);
+        closedir(d);
+        // A folder changed just now may change again within the clock's step: read it again next time.
+        f.changed = time(nullptr) - st.st_mtim.tv_sec > 2 ? st.st_mtim : timespec{};
     }
-    closedir(d);
-    return found;
+    for (const std::string& n : f.names)
+        if (strcasecmp(n.c_str(), name.c_str()) == 0) return n;
+    return name;
 }
 
 std::string Normalize(const std::string& path) {

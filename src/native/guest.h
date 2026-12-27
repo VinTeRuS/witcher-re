@@ -205,6 +205,7 @@ struct MainWait {
     }
 };
 void CtxSlotForThisThread();   // RecompDispatch reaches this thread's context without thread_local
+int WalkStack(void* context, uintptr_t* pcs, int max);  // watchdog.cpp: a signal handler's backtrace
 void PerfMainThread();         // the calling thread renders: its waits are counted, its CPU time is sampled
 void PerfFrameTick();          // every Present of that thread
 void PerfSlowFrame(uint64_t frame, double ms);

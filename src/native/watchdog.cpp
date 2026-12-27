@@ -5,6 +5,8 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/uio.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <unwind.h>
 
@@ -20,6 +22,46 @@
 
 namespace native {
 
+// The interrupted code's pc, lr and callers, for a signal handler. On arm64 along the frame pointers, which Android
+// code keeps: _Unwind_Backtrace checks signed return addresses (autia1716), and on an ARMv9 CPU with FEAT_FPAC a check
+// that fails, as it can from inside a signal, is a SIGILL.
+int WalkStack(void* context, uintptr_t* pcs, int max) {
+    int n = 0;
+#if defined(__aarch64__)
+    const auto& mc = static_cast<ucontext_t*>(context)->uc_mcontext;
+    auto add = [&](uintptr_t pc) {
+        pc &= (uintptr_t(1) << 48) - 1;  // without the signature
+        if (pc && n < max && !(n && pcs[n - 1] == pc)) pcs[n++] = pc;
+        return pc != 0;
+    };
+    add(mc.pc);
+    add(mc.regs[30]);
+    for (uintptr_t fp = mc.regs[29], frame[2]; n < max && fp && !(fp & 15); fp = frame[0]) {
+        iovec to{frame, sizeof frame}, from{reinterpret_cast<void*>(fp), sizeof frame};
+        // through the kernel: a wrong pointer is an error, not a second crash
+        if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) != ssize_t(sizeof frame)) break;
+        if (!add(frame[1]) || frame[0] <= fp) break;
+    }
+#else
+    (void)context;
+    struct Trace {
+        uintptr_t* pcs;
+        int n, max;
+    } t{pcs, 0, max};
+    _Unwind_Backtrace(
+        [](_Unwind_Context* ctx, void* arg) -> _Unwind_Reason_Code {
+            auto* t = static_cast<Trace*>(arg);
+            const uintptr_t pc = _Unwind_GetIP(ctx);
+            if (!pc || t->n >= t->max) return _URC_END_OF_STACK;
+            t->pcs[t->n++] = pc;
+            return _URC_NO_REASON;
+        },
+        &t);
+    n = t.n;
+#endif
+    return n;
+}
+
 namespace {
 
 struct Registered {
@@ -30,31 +72,19 @@ std::mutex g_mutex;
 std::vector<Registered> g_threads;
 std::atomic<uint64_t>* g_frames = nullptr;
 
-struct Trace {
-    void* pcs[24];
-    int n;
-};
-
-_Unwind_Reason_Code Collect(struct _Unwind_Context* ctx, void* arg) {
-    auto* t = static_cast<Trace*>(arg);
-    uintptr_t pc = _Unwind_GetIP(ctx);
-    if (pc && t->n < 24) t->pcs[t->n++] = reinterpret_cast<void*>(pc);
-    return t->n < 24 ? _URC_NO_REASON : _URC_END_OF_STACK;
-}
-
-void OnSignal(int) {
-    Trace t{};
-    _Unwind_Backtrace(Collect, &t);
+void OnSignal(int, siginfo_t*, void* context) {
+    uintptr_t pcs[24];
+    const int n = WalkStack(context, pcs, 24);
     char line[2048];
     int len = snprintf(line, sizeof(line), "watchdog: thread %d:", int(gettid()));
-    for (int i = 2; i < t.n && len < int(sizeof(line)) - 64; ++i) {  // skip the handler and the signal trampoline
+    for (int i = 0; i < n && len < int(sizeof(line)) - 64; ++i) {
         Dl_info info;
-        if (dladdr(t.pcs[i], &info) && info.dli_sname) {
+        if (dladdr(reinterpret_cast<void*>(pcs[i]), &info) && info.dli_sname) {
             len += snprintf(line + len, sizeof(line) - size_t(len), " %s+%#lx", info.dli_sname,
-                            static_cast<unsigned long>(reinterpret_cast<uintptr_t>(t.pcs[i]) -
+                            static_cast<unsigned long>(pcs[i] -
                                                        reinterpret_cast<uintptr_t>(info.dli_saddr)));
         } else {
-            len += snprintf(line + len, sizeof(line) - size_t(len), " %p", t.pcs[i]);
+            len += snprintf(line + len, sizeof(line) - size_t(len), " %p", reinterpret_cast<void*>(pcs[i]));
         }
     }
     Log("%s", line);
@@ -99,8 +129,8 @@ void StartWatchdog(std::atomic<uint64_t>* frames) {
     if (!SettingInt("watchdog", 1)) return;
     g_frames = frames;
     struct sigaction sa {};
-    sa.sa_handler = OnSignal;
-    sa.sa_flags = SA_RESTART;
+    sa.sa_sigaction = OnSignal;
+    sa.sa_flags = SA_RESTART | SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGUSR2, &sa, nullptr);
     int seconds = SettingInt("watchdog_seconds", 10);
