@@ -560,7 +560,9 @@ void AimAround(Ctx* c, Pick pick) {
         g_help.at = -1;
     }
     const Ctx centre = *c;
-    const uint32_t kept[5] = {R32(obj), R32(point), R32(point + 4), R32(point + 8), R32(number)};
+    uint32_t kept[5];  // the game leaves out what it does not need (a null pointer), as the pick itself allows
+    const uint32_t out[5] = {obj, point, point ? point + 4 : 0, point ? point + 8 : 0, number};
+    for (int i = 0; i < 5; ++i) kept[i] = out[i] ? R32(out[i]) : 0;
     const uint32_t x = R32(self + 0x29c), y = R32(self + 0x2a0);
     int cw = 1, ch = 1;
     ClientSize(&cw, &ch);
@@ -581,7 +583,7 @@ void AimAround(Ctx* c, Pick pick) {
         pick(c);
         g_aim_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count());
         ++g_aim_calls;
-        const uint32_t found = c->eax == 2 ? R32(obj) : 0;
+        const uint32_t found = c->eax == 2 && obj ? R32(obj) : 0;
         if (!found || R8(found + 8) != kCreature) continue;
         const uint32_t id = R32(found + 4);
         bool skip = false;
@@ -597,9 +599,8 @@ void AimAround(Ctx* c, Pick pick) {
     if (g_help.at >= 0) return;
     g_help.frames = 0;
     *c = centre;
-    W32(obj, kept[0]);
-    for (uint32_t i = 0; i < 3; ++i) W32(point + 4 * i, kept[1 + i]);
-    W32(number, kept[4]);
+    for (int i = 0; i < 5; ++i)
+        if (out[i]) W32(out[i], kept[i]);
 }
 bool PlayerPaused();  // d3d9.cpp
 std::atomic<int> g_text_request{-1};

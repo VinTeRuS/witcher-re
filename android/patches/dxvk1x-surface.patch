@@ -1,0 +1,38 @@
+For libdxvk_d3d9_19.so (DXVK 1.9.2) and libdxvk_d3d9_110.so (1.10.3), the builds for Vulkan 1.1; DXVK 2.x handles
+a lost surface itself. After switching to another app and back the game could stay black: the swap chain was rebuilt
+on the surface of the old window unless the driver called it lost.
+
+--- a/src/vulkan/vulkan_presenter.cpp
++++ b/src/vulkan/vulkan_presenter.cpp
+@@ -105,6 +105,14 @@
+     if (m_swapchain)
+       destroySwapchain();
+ 
++#ifdef __ANDROID__
++    // Android takes the window away while the app is in the background: a surface made for it never
++    // presents again, and not every driver reports it as lost. Each new swap chain gets a new surface.
++    destroySurface();
++    if (VkResult vr = createSurface(); vr != VK_SUCCESS)
++      return vr;
++#endif
++
+     // Query surface capabilities. Some properties might
+     // have changed, including the size limits and supported
+     // present modes, so we'll just query everything again.
+@@ -460,7 +468,7 @@
+       return status;
+     
+     if (!supportStatus) {
+-      m_vki->vkDestroySurfaceKHR(m_vki->instance(), m_surface, nullptr);
++      destroySurface();
+       return VK_ERROR_OUT_OF_HOST_MEMORY; // just abuse this
+     }
+ 
+@@ -488,6 +496,7 @@
+ 
+   void Presenter::destroySurface() {
+     m_vki->vkDestroySurfaceKHR(m_vki->instance(), m_surface, nullptr);
++    m_surface = VK_NULL_HANDLE;
+   }
+ 
+ }

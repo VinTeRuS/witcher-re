@@ -55,7 +55,7 @@ for abi in "${ABIS[@]}"; do
     fi
     # DXVK 1.9.2 and 1.10.3 (Vulkan 1.1 builds, soname libdxvk_d3d9.so) for GPUs without Vulkan 1.3 and for ARM's
     # driver r38 and older, where DXVK 2.x draws garbage; GameActivity picks one at run time.
-    DXVK19=${DXVK19-$HOME/port-deps/dxvk19-vk11}
+    DXVK19=${DXVK19-$HOME/port-deps/dxvk19-surface}
     if [ -n "$DXVK19" ] && [ -e "$DXVK19/$abi/lib/libdxvk_d3d9.so" ]; then
         cp "$DXVK19/$abi/lib/libdxvk_d3d9.so" "$OUT/pkg/lib/$abi/libdxvk_d3d9_19.so"
     fi

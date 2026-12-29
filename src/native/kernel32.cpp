@@ -180,7 +180,7 @@ std::string FullGuestPath(const char* win_path) {
 // The HUD's definitions in touch mode come from the host's script (ui_hud.h), written beside the saves.
 static std::string HudPath(std::string full) {
     static const float scale = TouchMode() ? std::strtof(Setting("hud_scale", "1.4").c_str(), nullptr) : 1.0f;
-    if (!(scale > 1.0f)) return full;
+    if (!TouchMode()) return full;
     size_t slash = full.find_last_of('\\') + 1;
     const char* name = full.c_str() + slash;
     if (strcasecmp(name, kHudBase) == 0) return full.replace(slash, std::string::npos, "gui_defs_hud_v2.luc");

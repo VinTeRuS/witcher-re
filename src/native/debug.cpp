@@ -1,3 +1,4 @@
+#include <algorithm>
 // Live debug console (WITCHERRE_DBG=<prefix>): a thread reads commands from the FIFO <prefix>.cmd and appends the answers to
 // <prefix>.out, each answer closed by a line "<<done>>". tools/dbg.sh wraps this. It lets a running game be inspected
 // and driven (guest memory, the Lua call stack and tables, keys, clicks, screenshots) without restarting it or gdb.
@@ -78,6 +79,7 @@ void Run(const std::string& line) {
         int ms = 150;  // key NAME [MS]; -1 holds it, 0 lets it go
         in >> name >> ms;
         if (!in) ms = 150;
+        std::replace(name.begin(), name.end(), '_', ' ');  // Left_Alt
         SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
         if (sc == SDL_SCANCODE_UNKNOWN) {
             fprintf(g_out, "unknown key '%s'\n", name.c_str());

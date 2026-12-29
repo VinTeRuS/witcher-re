@@ -1,4 +1,4 @@
-// Touch mode: a larger minimap and status HUD. The game defines its HUD as Lua tables (gui_defs_hud_v2); the host hands
+// Touch mode: quest messages not cut off on wide screens, a larger minimap and status HUD. The game defines its HUD as Lua tables (gui_defs_hud_v2); the host hands
 // it this script in place of that file, and the script runs the game's own one and then scales the corner panels.
 #pragma once
 #include <cstdio>
@@ -14,6 +14,28 @@ inline std::string HudScript(float scale) {
     char k[64];
     std::snprintf(k, sizeof(k), "local k, m = %d / 100, %d / 100\n", int(scale * 100 + 0.5f), int(100 + (scale - 1) * 225 + 0.5f));
     return std::string("dofile(\"Scripts/") + kHudBase + "\")\n" + k + R"lua(
+-- the quest and event messages are drawn through a viewport 960 units wide (a 1280x1024 design) that starts at the left
+-- edge, so on a wide screen a centred line is cut just right of the middle: make it as wide as the screen
+local info = CGuiNewInfoPanel
+local resize, setup = info.RepositionAndResize, info.SetUpViewport
+info.RepositionAndResize = function(self, x, y, z, w, h)
+  return resize(self, x, y, z, math.max(w, g_pGuiMan:GetGuiWidth() / 100), h)
+end
+info.SetUpViewport = function(self)
+  setup(self)
+  self:ResizeToAspect()
+end
+if k <= 1 then return end  -- hud_scale 1 or less: the game's own HUD
+-- the panels of the screen's right side were laid out round the original ring of the minimap: the grown one would cover
+-- money, bag and tabs, so it goes while any panel is open
+local options = CGuiNewOptionsPanel
+local selected = options.PanelSelected
+options.PanelSelected = function(self, name, opened)
+  selected(self, name, opened)
+  self.witcherre_open = self.witcherre_open or {}  -- not IsAnyPanelOpen(): it fails for panels without a check
+  self.witcherre_open[name] = opened or nil
+  self.lm_pBack:SetVisible(next(self.witcherre_open) == nil)
+end
 local seen = setmetatable({}, { __mode = "k" })
 -- x and y of every vector under a Position, Size or HotSpot; tables shared between controls are scaled once
 local function mul(v)
