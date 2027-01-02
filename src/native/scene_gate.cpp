@@ -25,6 +25,7 @@ void f_00454290(Ctx* c);
 void f_007aac40(Ctx* c);
 void f_005540f0(Ctx* c);
 void f_00401000(Ctx* c);
+void __real_f_0054d8d0(Ctx* c);
 void f_007a3dd0(Ctx* c);
 void f_0090dd30(Ctx* c);
 void f_0090b990(Ctx* c);
@@ -169,11 +170,11 @@ extern "C" int GateArrayRemove(Ctx* c) {
 
 namespace {
 const bool g_math_check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
-thread_local bool t_original[18];  // checking: the call underneath is the original's (what it calls is checked too)
-uint64_t g_checked[18], g_differ[18];
+thread_local bool t_original[19];  // checking: the call underneath is the original's (what it calls is checked too)
+uint64_t g_checked[19], g_differ[19];
 
 void Count(int which, bool differs) {
-    static const char* const kNames[18] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter", "owner sphere", "name search", "has name", "find node", "walk segment", "anim tags", "box query", "particle push", "walk objects", "origin track"};
+    static const char* const kNames[19] = {"rotate", "box", "node", "walkmesh", "utf8", "visible list", "matrix", "parameter", "owner sphere", "name search", "has name", "find node", "walk segment", "anim tags", "box query", "particle push", "walk objects", "origin track", "bounding box"};
     g_differ[which] += differs;
     const uint64_t n = ++g_checked[which];
     if ((n & (n - 1)) == 0 || n % 100000 == 0 || differs)  // 1, 2, 4, ...: the rare ones show too
@@ -1227,4 +1228,103 @@ extern "C" int GateOriginTrack(Ctx* c) {
     c->eax = moves ? (made & ~0xffu) | 1 : 0;
     c->esp = esp + 4;
     return 1;
+}
+
+// f_0054d8d0 (thiscall: min*, max*, scale; `ret 0xc`): grows the box by every face vertex of the node's mesh, turned
+// into the frame of the object's owner, then asks the child nodes (slot 0xbc). The original turns a vertex again for
+// every face that uses it; here once per mesh, the min/max walk stays in the original's order (same bits). Wrapped at
+// link time (Makefile): no regeneration needed.
+namespace {
+void BoundingBox(Ctx* c) {
+    const uint32_t esp = c->esp, self = c->ecx, ret = R32(esp);
+    const uint32_t min = R32(esp + 4), max = R32(esp + 8), frame = esp - 0xb4;  // the original's esp: same guest locals
+    auto call = [c](uint32_t object, uint32_t slot, uint32_t at, uint32_t from) {
+        const uint32_t fn = R32(R32(object) + slot);
+        c->esp = at;
+        W32(c->esp -= 4, from);
+        c->ecx = object;
+        if (fn == 0x0054d8d0u) BoundingBox(c);
+        else RecompDispatch(c, fn);
+        return c->eax;
+    };
+    auto F = [](uint32_t a) { return Ptr<float>(a); };
+    const uint32_t mesh = call(self, 0x3c, frame, 0x0054d8e7u);
+    const float scale = *F(self + 0xb8) * *F(esp + 12);
+    if (mesh) {
+        float* pos = F(frame + 0x30);
+        float* turn = F(frame + 0x70);
+        pos[0] = pos[1] = pos[2] = 0;
+        turn[0] = 1, turn[1] = turn[2] = turn[3] = 0;
+        W32(frame - 4, frame + 0x70);
+        W32(frame - 8, frame + 0x30);
+        call(mesh, 0x10, frame - 8, 0x0054d962u);
+        uint32_t geom = R32(mesh + 0x50);
+        if ((R8(geom + 0xa0) & 0x21) != 0x21) geom = 0;  // the original reads through the null too
+        const uint32_t data = R32(geom + 0xac), owner = R32(mesh + 0xe0);
+        const int32_t faces = int32_t(R32(data + 0x74));
+        const uint32_t face = R32(data + 0x70), verts = R32(data + 4);
+        const float q[4] = {turn[0], turn[1], turn[2], turn[3]}, at[3] = {pos[0], pos[1], pos[2]};
+        float back[4], origin[3] = {};
+        if (faces > 0) {
+            back[0] = *F(owner + 0xd8) * *F(0x00b41e88);
+            for (int k = 1; k < 4; ++k) back[k] = *F(owner + 0xd8 + 4 * k);
+            for (int k = 0; k < 3; ++k) origin[k] = *F(owner + 0xc0 + 4 * k);
+        }
+        constexpr uint32_t kCache = 1u << 14;
+        struct Turned {
+            uint32_t stamp;
+            float u[3];
+        };
+        static thread_local std::vector<Turned> cache;  // not an array: every thread's TLS block would carry it
+        static thread_local uint32_t stamp = 0;
+        if (cache.empty()) cache.resize(kCache);
+        if (!++stamp) cache.assign(kCache, {}), stamp = 1;
+        float* lo = F(min);
+        float* hi = F(max);
+        for (int32_t i = 0; i < faces; ++i) {
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t v = R32(face + 0x20 * uint32_t(i) + 0x14 + 4 * k);
+                Turned other, &t = v < kCache ? cache[v] : other;
+                if (v >= kCache || t.stamp != stamp) {
+                    const float* p = F(verts + v * 12);
+                    const float scaled[3] = {p[0] * scale, p[1] * scale, p[2] * scale};
+                    float r[3];
+                    Rotate(q, scaled, r);
+                    const float moved[3] = {r[0] + at[0] - origin[0], r[1] + at[1] - origin[1], r[2] + at[2] - origin[2]};
+                    Rotate(back, moved, t.u);
+                    t.stamp = stamp;
+                }
+                // comiss/ja as the original takes them: on equal values and NaN the new one wins
+                for (int a = 0; a < 3; ++a) lo[a] = t.u[a] > lo[a] ? lo[a] : t.u[a];
+                for (int a = 0; a < 3; ++a) hi[a] = hi[a] > t.u[a] ? hi[a] : t.u[a];
+            }
+        }
+    }
+    for (int32_t i = 0; i < int32_t(R32(self + 0xd4)); ++i) {
+        const uint32_t child = R32(R32(self + 0xd0) + 4 * uint32_t(i));
+        *F(frame - 4) = scale;
+        W32(frame - 8, max);
+        W32(frame - 12, min);
+        call(child, 0xbc, frame - 12, 0x0054dc40u);
+    }
+    c->ret_target = ret;
+    c->esp = esp + 16;
+}
+}  // namespace
+
+extern "C" void __wrap_f_0054d8d0(Ctx* c) {
+    if (t_original[18]) return __real_f_0054d8d0(c);
+    if (!g_math_check) return BoundingBox(c);
+    const uint32_t esp = c->esp, self = c->ecx;
+    float* box[2] = {Ptr<float>(R32(esp + 4)), Ptr<float>(R32(esp + 8))};
+    float before[6], mine[6];
+    for (int k = 0; k < 6; ++k) before[k] = box[k / 3][k % 3];
+    BoundingBox(c);
+    for (int k = 0; k < 6; ++k) mine[k] = box[k / 3][k % 3], box[k / 3][k % 3] = before[k];
+    c->esp = esp, c->ecx = self;
+    t_original[18] = true;
+    __real_f_0054d8d0(c);
+    t_original[18] = false;
+    for (int k = 0; k < 6; ++k) before[k] = box[k / 3][k % 3];
+    Count(18, memcmp(mine, before, sizeof mine) != 0);
 }

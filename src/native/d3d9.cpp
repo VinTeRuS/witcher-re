@@ -513,8 +513,9 @@ const TexAdapt* AdaptOf(void* host) {
     return it == g_adapt.end() ? nullptr : &it->second;
 }
 
-// Decides how a texture of the guest's description is created on the host.
-TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format) {
+thread_local bool t_no_skip = false;  // a D3DX load of a file that already lost its top levels (DropTopLevels)
+
+void ResolveSkip() {
     if (g_skip_mips < 0) {
 #ifdef __ANDROID__
         // Decoded DXT (Mali) takes about 820 MB at full size: phones with 8 GB keep every texture as it is.
@@ -533,14 +534,24 @@ TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format)
         Log("textures: skip %d mip level(s) of textures >= %u, decode DXT %s", g_skip_mips, g_skip_min_size,
             g_decode_dxt ? "on" : "off");
     }
+}
+
+// How many levels a plain mipmapped w x h texture loses (levels: 0 = the whole chain).
+UINT SkipFor(UINT w, UINT h, UINT levels) {
+    ResolveSkip();
+    if (levels == 1 || (w > h ? w : h) < g_skip_min_size) return 0;
+    UINT skip = UINT(g_skip_mips);
+    // Keep at least one level and 4x4 blocks on the host.
+    while (skip && ((levels && skip >= levels) || (w >> skip) < 4 || (h >> skip) < 4)) --skip;
+    return skip;
+}
+
+// Decides how a texture of the guest's description is created on the host.
+TexAdapt PlanTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT format) {
+    ResolveSkip();
     TexAdapt a{format, w, h, 0, false, D3DFMT_A8R8G8B8};
     bool plain = !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC));
-    if (plain && BlockBytes(format) && levels != 1 && (w > h ? w : h) >= g_skip_min_size) {
-        UINT skip = UINT(g_skip_mips);
-        // Keep at least one level and 4x4 blocks on the host.
-        while (skip && ((levels && skip >= levels) || (w >> skip) < 4 || (h >> skip) < 4)) --skip;
-        a.skip = skip;
-    }
+    if (plain && BlockBytes(format) && !t_no_skip) a.skip = SkipFor(w, h, levels);
     a.decode = plain && g_decode_dxt && IsDxt(format);
     if (a.decode && g_decode_16bit && format == D3DFMT_DXT1) a.decode_format = D3DFMT_A1R5G5B5;
     if (a.decode && t_astc) a.decode_format = kAstc;
@@ -2529,23 +2540,75 @@ void PutSmallLevels(IDirect3DTexture9* t, const uint8_t* dds) {
         w = w > 1 ? w / 2 : 1, hg = hg > 1 ? hg / 2 : 1;
     }
 }
-// WITCHERRE_MATH_CHECK: D3DX filters the levels itself too and every byte of the two textures is compared.
-void CompareTextures(IDirect3DTexture9* a, IDirect3DTexture9* b) {
+// A texture that loses `skip` levels must get the file's own smaller levels: handed the whole file, D3DX would find a
+// level 0 surface of half its size and decode, shrink and pack every level again (other texels than the PC's, and most
+// of a phone's loading time). So D3DX gets the file without its top levels. Only for a DDS with the whole chain that
+// D3DX takes level by level (DXT, 24 and 32 bit RGB). Returns the new file on the guest heap, or 0.
+uint32_t DropTopLevels(uint32_t data, uint32_t size, uint32_t* new_size, UINT* skip) {
+    uint32_t h[32];
+    if (size < sizeof h) return 0;
+    memcpy(h, Ptr<uint8_t>(data), sizeof h);
+    const uint32_t height = h[3], width = h[4], mips = h[7], fourcc = h[21], bits = h[22];
+    if (h[0] != MAKEFOURCC('D', 'D', 'S', ' ') || h[28]) return 0;  // caps2: cube or volume
+    if (!width || !height || width > 4096 || height > 4096 || (width & (width - 1)) || (height & (height - 1))) return 0;
+    const uint32_t block = fourcc == MAKEFOURCC('D', 'X', 'T', '1') ? 8
+                           : fourcc == MAKEFOURCC('D', 'X', 'T', '3') || fourcc == MAKEFOURCC('D', 'X', 'T', '5') ? 16 : 0;
+    const bool rgb = !block && (h[20] & 0x44) == 0x40 && (bits == 24 || bits == 32) && h[23] == 0xff0000 &&
+                     h[24] == 0xff00 && h[25] == 0xff;
+    if (!block && !rgb) return 0;
+    uint32_t full = 1;
+    for (uint32_t s = width > height ? width : height; s > 1; s >>= 1) ++full;
+    if (mips != full) return 0;
+    const UINT n = SkipFor(width, height, 0);
+    if (!n) return 0;
+    auto bytes = [&](uint32_t level) {
+        const uint32_t w = width >> level ? width >> level : 1, hg = height >> level ? height >> level : 1;
+        return block ? (w + 3) / 4 * ((hg + 3) / 4) * block : w * hg * bits / 8;
+    };
+    uint32_t gone = 0, kept = 0;
+    for (uint32_t l = 0; l < mips; ++l) (l < n ? gone : kept) += bytes(l);
+    if (size - sizeof h < gone + kept) return 0;
+    h[3] = height >> n ? height >> n : 1;
+    h[4] = width >> n ? width >> n : 1;
+    h[7] = mips - n;
+    if (h[2] & 0x80000) h[5] = bytes(n);                   // DDSD_LINEARSIZE
+    else if (h[2] & 0x8) h[5] = h[4] * (rgb ? bits / 8 : 1);  // DDSD_PITCH
+    *new_size = uint32_t(sizeof h) + kept;
+    const uint32_t out = HeapAlloc(*new_size);
+    if (!out) return 0;
+    memcpy(Ptr<uint8_t>(out), h, sizeof h);
+    memcpy(Ptr<uint8_t>(out) + sizeof h, Ptr<uint8_t>(data) + sizeof h + gone, kept);
+    *skip = n;
+    return out;
+}
+// The texture D3DX made of such a file, shown to the engine at the full file's size again.
+void RestoreSize(IDirect3DTexture9* t, UINT width, UINT height, UINT skip) {
+    D3DSURFACE_DESC d;
+    if (FAILED(t->GetLevelDesc(0, &d))) return;
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    auto it = g_adapt.emplace(t, TexAdapt{d.Format, 0, 0, 0, false, D3DFMT_A8R8G8B8}).first;
+    it->second.width = width;
+    it->second.height = height;
+    it->second.skip = skip;
+}
+// WITCHERRE_MATH_CHECK: D3DX loads the file as it is too and every byte of the two textures is compared (`b` lacks
+// the `skip` top levels of `a`).
+void CompareTextures(IDirect3DTexture9* a, IDirect3DTexture9* b, UINT skip) {
     static unsigned textures = 0, levels = 0, differ = 0;
     const DWORD n = a->GetLevelCount();
-    bool same = n == b->GetLevelCount();
-    for (DWORD i = 0; same && i < n; ++i, ++levels) {
+    bool same = n == b->GetLevelCount() + skip;
+    for (DWORD i = skip; same && i < n; ++i, ++levels) {
         D3DSURFACE_DESC d;
         D3DLOCKED_RECT x, y;
         if (FAILED(a->GetLevelDesc(i, &d)) || FAILED(a->LockRect(i, &x, nullptr, D3DLOCK_READONLY))) return;
-        if (FAILED(b->LockRect(i, &y, nullptr, D3DLOCK_READONLY))) return void(a->UnlockRect(i));
+        if (FAILED(b->LockRect(i - skip, &y, nullptr, D3DLOCK_READONLY))) return void(a->UnlockRect(i));
         const bool dxt = IsDxt(d.Format);
         const UINT rows = dxt ? (d.Height + 3) / 4 : d.Height;
         const UINT bytes = dxt ? (d.Width + 3) / 4 * BlockBytes(d.Format) : d.Width * BlockBytes(d.Format);
         for (UINT r = 0; same && r < rows; ++r)
             same = !memcmp(static_cast<uint8_t*>(x.pBits) + r * x.Pitch, static_cast<uint8_t*>(y.pBits) + r * y.Pitch, bytes);
-        if (!same) Log("mips check: level %lu of %ux%u differs", i, d.Width, d.Height);
-        a->UnlockRect(i), b->UnlockRect(i);
+        if (!same) Log("mips check: level %u of %ux%u differs", unsigned(i), unsigned(d.Width), unsigned(d.Height));
+        a->UnlockRect(i), b->UnlockRect(i - skip);
     }
     ++textures;
     differ += !same;
@@ -2572,37 +2635,59 @@ extern "C" void __wrap_f_101f1875(Ctx* c) {
     const uint32_t args = c->esp + 4, data = R32(args + 4), size = R32(args + 8);
     uint32_t full = 0, full_size = 0;
     // every size and the mip filter DEFAULT, managed pool, no colour key
-    if (defaults && format == 0xfffffffdu && R32(args + 40) == 0xffffffffu &&
-        (g_decode_dxt || (R32(args + 32) == D3DPOOL_MANAGED && !R32(args + 44))))
+    const bool plain = defaults && format == 0xfffffffdu && R32(args + 40) == 0xffffffffu &&
+                       R32(args + 32) == D3DPOOL_MANAGED && !R32(args + 44);
+    if (plain || (g_decode_dxt && defaults && format == 0xfffffffdu && R32(args + 40) == 0xffffffffu))
         full = WithMips(data, size, &full_size, c->fpu_cw);
     static const bool check = getenv("WITCHERRE_MATH_CHECK") != nullptr;
+    // The file D3DX gets: with its missing levels, without the ones the texture loses.
+    uint32_t cut = 0, cut_size = 0, width = 0, height = 0, mips = 0;
+    UINT skip = 0;
+    if (plain && !R32(args + 24) && R32(args + 56)) {  // usage 0
+        cut = DropTopLevels(full ? full : data, full ? full_size : size, &cut_size, &skip);
+        if (cut) height = R32((full ? full : data) + 12), width = R32((full ? full : data) + 16), mips = R32(data + 28);
+    }
     uint32_t original = 0;  // the texture D3DX makes of the file as it is
-    if (check && full && !g_decode_dxt && R32(args + 56)) {
+    if (check && (full || cut) && !g_decode_dxt && R32(args + 56)) {
         uint32_t saved[16];  // the return address and the arguments: the callee may write over them
         const uint32_t esp = c->esp, out = HeapAlloc(4);
         memcpy(saved, Ptr<uint8_t>(esp), sizeof saved);
         W32(out, 0);
         W32(args + 56, out);
+        t_no_skip = true;  // (every level, to compare with)
         __real_f_101f1875(c);
+        t_no_skip = false;
         original = R32(out);
         c->esp = esp;
         memcpy(Ptr<uint8_t>(esp), saved, sizeof saved);
         HeapFree(out);
     }
     const uint32_t result = R32(args + 56);
-    if (full) W32(args + 4, full), W32(args + 8, full_size);
+    if (cut) W32(args + 4, cut), W32(args + 8, cut_size);
+    else if (full) W32(args + 4, full), W32(args + 8, full_size);
+    const bool outer_skip = t_no_skip;
+    if (cut) t_no_skip = true;
     t_dxt_surfaces = g_decode_dxt && defaults && format == 0xfffffffdu &&  // D3DFMT_FROM_FILE
                      CopiesDxtBlocks(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
     const bool outer_astc = t_astc;
     t_astc = g_astc && t_dxt_surfaces && FitsAstc(Ptr<uint8_t>(R32(c->esp + 8)), R32(c->esp + 12));
     __real_f_101f1875(c);
-    if (full && !g_decode_dxt && int32_t(c->eax) >= 0) PutSmallLevels(Host<IDirect3DTexture9>(R32(result)), Ptr<uint8_t>(full));
-    if (original && R32(result)) CompareTextures(Host<IDirect3DTexture9>(original), Host<IDirect3DTexture9>(R32(result)));
+    t_no_skip = outer_skip;
+    const bool made = (full || cut) && int32_t(c->eax) >= 0;
+    if (full && !g_decode_dxt && made)
+        PutSmallLevels(Host<IDirect3DTexture9>(R32(result)), Ptr<uint8_t>(cut ? cut : full));
+    if (cut && made) RestoreSize(Host<IDirect3DTexture9>(R32(result)), width, height, skip);
+    if (original && made) {
+        CompareTextures(Host<IDirect3DTexture9>(original), Host<IDirect3DTexture9>(R32(result)), skip);
+        Host<IDirect3DTexture9>(original)->Release();
+    }
     t_dxt_surfaces = outer;
     t_astc = outer_astc;
     t_surfaces.clear();
-    if (full) {
-        if (const uint32_t info = R32(args + 48)) W32(info + 12, 1);  // D3DXIMAGE_INFO::MipLevels: what the file has
-        HeapFree(full);
+    if (const uint32_t info = R32(args + 48)) {  // D3DXIMAGE_INFO says what the file has
+        if (cut) W32(info, width), W32(info + 4, height), W32(info + 12, mips ? mips : 1);
+        else if (full) W32(info + 12, 1);
     }
+    if (cut) HeapFree(cut);
+    if (full) HeapFree(full);
 }

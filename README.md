@@ -8,7 +8,7 @@ natively on arm64. A small native host replaces Windows, and DXVK draws the game
 
 **No game files are included.** You need your own copy of The Witcher: Enhanced Edition for PC.
 
-> **Status: 0.0.12.** Tested by the author on a Pixel 6, in the prologue. The rest of the game has not been checked on a
+> **Status: 0.0.13.** Tested by the author on a Pixel 6, in the prologue. The rest of the game has not been checked on a
 > phone yet, so report what breaks in **Issues** and attach `witcher-native.log`.
 
 ## Requirements

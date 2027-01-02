@@ -1,0 +1,240 @@
+For libdxvk_d3d9_19.so (DXVK 1.9.2, the Vulkan 1.1 build, after dxvk1x-surface.patch and dxvk19-pipeline-cache.patch):
+what dxvk-tiler-passes.patch and dxvk-deferred-clears.patch do for 2.x. On ARM, Qualcomm and Imagination GPUs
+(DXVK_TILER=1 forces it) no submission in the middle of a render pass, the depth buffer stays attached while nothing
+could use it, and a clear of a multisampled target becomes the load operation of the pass that uses it.
+Pixels unchanged.
+
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 7af7f51..d2e69cc 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -53,6 +53,10 @@ namespace dxvk {
+     // If we can SWVP, then we use an extended constant set
+     // as SWVP has many more slots available than HWVP.
+     bool canSWVP = CanSWVP();
++    // ARM, Qualcomm, Imagination; DXVK_TILER=1 forces it (to check on a desktop GPU).
++    const uint32_t vendor = m_dxvkDevice->adapter()->deviceProperties().vendorID;
++    m_tiler = vendor == 0x13b5u || vendor == 0x5143u || vendor == 0x1010u || env::getEnvVar("DXVK_TILER") == "1";
++
+     DetermineConstantLayouts(canSWVP);
+ 
+     if (canSWVP)
+@@ -825,7 +829,7 @@ namespace dxvk {
+     if (dstTexInfo->IsAutomaticMip() && mipLevels != dstTexInfo->Desc()->MipLevels)
+       MarkTextureMipsDirty(dstTexInfo);
+ 
+-    FlushImplicit(false);
++    ConsiderPeriodicFlush();
+ 
+     return D3D_OK;
+   }
+@@ -1322,7 +1326,7 @@ namespace dxvk {
+     if (m_state.depthStencil == ds)
+       return D3D_OK;
+ 
+-    FlushImplicit(FALSE);
++    ConsiderPeriodicFlush();
+     m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
+ 
+     if (ds != nullptr) {
+@@ -1909,7 +1913,7 @@ namespace dxvk {
+           break;
+ 
+         case D3DRS_ZWRITEENABLE:
+-          if (m_activeHazardsDS != 0)
++          if (m_activeHazardsDS != 0 || (m_state.depthStencil == nullptr && m_keptDepthStencil != nullptr))
+             m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
+ 
+           m_flags.set(D3D9DeviceFlag::DirtyDepthStencilState);
+@@ -1917,8 +1921,11 @@ namespace dxvk {
+ 
+         case D3DRS_ZENABLE:
+         case D3DRS_ZFUNC:
+-        case D3DRS_TWOSIDEDSTENCILMODE:
+         case D3DRS_STENCILENABLE:
++          if (m_state.depthStencil == nullptr && m_keptDepthStencil != nullptr)
++            m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
++        [[fallthrough]];
++        case D3DRS_TWOSIDEDSTENCILMODE:
+         case D3DRS_STENCILFAIL:
+         case D3DRS_STENCILZFAIL:
+         case D3DRS_STENCILPASS:
+@@ -4675,7 +4682,7 @@ namespace dxvk {
+     if (pResource->Desc()->Pool != D3DPOOL_DEFAULT)
+       return D3D_OK;
+ 
+-    FlushImplicit(FALSE);
++    ConsiderPeriodicFlush();
+ 
+     FlushBuffer(pResource);
+ 
+@@ -5428,14 +5435,36 @@ namespace dxvk {
+         m_state.renderTargets[i]->GetRenderTargetLayout() };
+     }
+ 
+-    if (m_state.depthStencil != nullptr) {
+-      const DxvkImageCreateInfo& dsImageInfo = m_state.depthStencil->GetCommonTexture()->GetImage()->info();
+-      const bool depthWrite = m_state.renderStates[D3DRS_ZWRITEENABLE];
++    D3D9Surface* depthStencil = m_state.depthStencil.ptr();
++    if (depthStencil != nullptr) {
++      m_keptDepthStencil = depthStencil;
++    } else if (m_keptDepthStencil != nullptr && m_boundRTs != 0
++     && m_keptDepthStencil->GetCommonTexture()->GetType() == D3DRTYPE_SURFACE  // cannot be sampled
++     && !m_state.renderStates[D3DRS_STENCILENABLE]
++     && m_state.renderStates[D3DRS_ADAPTIVETESS_X] != uint32_t(D3D9Format::NVDB)
++     && (!m_state.renderStates[D3DRS_ZENABLE]
++      || (m_state.renderStates[D3DRS_ZFUNC] == D3DCMP_ALWAYS && !m_state.renderStates[D3DRS_ZWRITEENABLE]))) {
++      // No depth test or write either way: the attachment only keeps the render pass going. Only for a target
++      // of the same size, or the two could not share a pass anyway.
++      VkExtent2D extent = m_keptDepthStencil->GetSurfaceExtent();
++      bool same = true;
++      for (uint32_t i : bit::BitMask(m_boundRTs)) {
++        VkExtent2D rt = m_state.renderTargets[i]->GetSurfaceExtent();
++        same &= rt.width == extent.width && rt.height == extent.height;
++      }
++      if (same && sampleCount == m_keptDepthStencil->GetCommonTexture()->GetImage()->info().sampleCount)
++        depthStencil = m_keptDepthStencil.ptr();
++    }
++
++    if (depthStencil != nullptr) {
++      const DxvkImageCreateInfo& dsImageInfo = depthStencil->GetCommonTexture()->GetImage()->info();
++      // (a kept buffer takes the writable layout it had while bound, so the pass goes on)
++      const bool depthWrite = m_state.renderStates[D3DRS_ZWRITEENABLE] || m_state.depthStencil == nullptr;
+ 
+       if (likely(sampleCount == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM || sampleCount == dsImageInfo.sampleCount)) {
+         attachments.depth = {
+-          m_state.depthStencil->GetDepthStencilView(),
+-          m_state.depthStencil->GetDepthStencilLayout(depthWrite, m_activeHazardsDS != 0) };
++          depthStencil->GetDepthStencilView(),
++          depthStencil->GetDepthStencilLayout(depthWrite, m_activeHazardsDS != 0) };
+       }
+     }
+ 
+@@ -6898,6 +6927,7 @@ namespace dxvk {
+ 
+ 
+   HRESULT D3D9DeviceEx::ResetState(D3DPRESENT_PARAMETERS* pPresentationParameters) {
++    m_keptDepthStencil = nullptr;
+     if (!pPresentationParameters->EnableAutoDepthStencil)
+       SetDepthStencilSurface(nullptr);
+ 
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index 5726041..2f04331 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -888,6 +888,15 @@ namespace dxvk {
+ 
+     void FlushImplicit(BOOL StrongHint);
+ 
++    // A submission in the middle of a render pass costs a tiler a store and a load of every attachment, so there
++    // only render target changes, queries, synchronization and present submit.
++    void ConsiderPeriodicFlush() {
++      if (!m_tiler)
++        FlushImplicit(FALSE);
++    }
++
++    bool m_tiler = false;
++
+     bool ChangeReportedMemory(int64_t delta) {
+       if (IsExtended())
+         return true;
+@@ -1160,6 +1169,9 @@ namespace dxvk {
+     D3D9Cursor                      m_cursor;
+ 
+     Com<D3D9Surface, false>         m_autoDepthStencil;
++    // The depth buffer last set, kept attached while the game sets none and the draw state could not use it anyway:
++    // unbinding it would only split the render pass (a store and a load of every attachment on a tiler)
++    Com<D3D9Surface, false>         m_keptDepthStencil;
+ 
+     Com<D3D9SwapChainEx, false>     m_implicitSwapchain;
+ 
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index a1c67a9..bb52edf 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -2051,6 +2051,18 @@ namespace dxvk {
+   }
+ 
+ 
++  bool DxvkContext::isAttachmentImage(const DxvkImage* image) const {
++    const auto& framebuffer = m_state.om.framebuffer;
++
++    for (uint32_t i = 0; i < framebuffer->numAttachments(); i++) {
++      if (framebuffer->getAttachment(i).view->image().ptr() == image)
++        return true;
++    }
++
++    return false;
++  }
++
++
+   void DxvkContext::deferClear(
+     const Rc<DxvkImageView>&        imageView,
+           VkImageAspectFlags        clearAspects,
+@@ -2100,23 +2112,37 @@ namespace dxvk {
+ 
+   void DxvkContext::flushClears(
+           bool                      useRenderPass) {
+-    for (const auto& clear : m_deferredClears) {
++    // A multisampled image that the new render pass does not use keeps its clear pending: it becomes the load
++    // operation of the pass that does use it, not a pass of its own (a store and a load on a tiler). Shaders
++    // cannot read such an image here, and every other access goes through spillRenderPass(false).
++    size_t kept = 0;
++
++    for (size_t i = 0; i < m_deferredClears.size(); i++) {
++      const DxvkDeferredClear clear = m_deferredClears[i];
+       int32_t attachmentIndex = -1;
+ 
+       if (useRenderPass && m_state.om.framebuffer->isFullSize(clear.imageView))
+         attachmentIndex = m_state.om.framebuffer->findAttachment(clear.imageView);
+ 
+-      this->performClear(clear.imageView, attachmentIndex,
+-        clear.discardAspects, clear.clearAspects, clear.clearValue);
++      if (useRenderPass && attachmentIndex < 0
++       && clear.imageView->imageInfo().sampleCount != VK_SAMPLE_COUNT_1_BIT
++       && !isAttachmentImage(clear.imageView->image().ptr()))
++        m_deferredClears[kept++] = clear;
++      else
++        this->performClear(clear.imageView, attachmentIndex,
++          clear.discardAspects, clear.clearAspects, clear.clearValue);
+     }
+ 
+-    m_deferredClears.clear();
++    m_deferredClears.erase(m_deferredClears.begin() + kept, m_deferredClears.end());
+   }
+ 
+ 
+   void DxvkContext::flushSharedImages() {
+     for (auto i = m_deferredClears.begin(); i != m_deferredClears.end(); ) {
+-      if (i->imageView->imageInfo().shared) {
++      // Back buffers are marked shared; a multisampled one is only ever resolved first, which runs the clear,
++      // so a submission need not (that was a pass of its own, then a load).
++      if (i->imageView->imageInfo().shared
++       && i->imageView->imageInfo().sampleCount == VK_SAMPLE_COUNT_1_BIT) {
+         this->performClear(i->imageView, -1, i->discardAspects, i->clearAspects, i->clearValue);
+         i = m_deferredClears.erase(i);
+       } else {
+@@ -3989,6 +4015,10 @@ namespace dxvk {
+       m_gfxBarriers.recordCommands(m_cmd);
+ 
+       this->unbindGraphicsPipeline();
++
++      // Clears kept back by flushClears must run before whatever needs the pass ended
++      if (!suspend)
++        this->flushClears(false);
+     } else if (!suspend) {
+       // We may end a previously suspended render pass
+       if (m_flags.test(DxvkContextFlag::GpRenderPassSuspended)) {
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index 46c9037..eda76cc 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1209,6 +1209,8 @@ namespace dxvk {
+             VkImageAspectFlags        clearAspects,
+             VkClearValue              clearValue);
+ 
++    bool isAttachmentImage(const DxvkImage* image) const;
++
+     void deferClear(
+       const Rc<DxvkImageView>&        imageView,
+             VkImageAspectFlags        clearAspects,

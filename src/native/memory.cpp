@@ -243,6 +243,12 @@ void PageFree(uint32_t addr) {
     g_free[a] = size;
 }
 
+// A full arena: the game does not always survive a null, so a player's log has to say so.
+static void HeapFull(uint32_t size) {
+    static int logged = 0;
+    if (logged++ < 20) Log("heap: out of guest address space for %u bytes", size);
+}
+
 uint32_t HeapAlloc(uint32_t size) {
     std::lock_guard<std::mutex> lock(g_mutex);
     uint32_t total = size + sizeof(Header);
@@ -250,7 +256,7 @@ uint32_t HeapAlloc(uint32_t size) {
     uint32_t block;
     if (cls < 0) {
         block = PageAllocLocked(total, 0);
-        if (!block) return 0;
+        if (!block) return HeapFull(size), 0;
         *Ptr<Header>(block) = {kLarge, size, kMagic, 0};
         return block + sizeof(Header);
     }
@@ -261,7 +267,7 @@ uint32_t HeapAlloc(uint32_t size) {
         uint32_t csize = g_class_size[cls];
         if (g_chunk_ptr + csize > g_chunk_end) {
             g_chunk_ptr = PageAllocLocked(1 << 20, 0);
-            if (!g_chunk_ptr) return 0;
+            if (!g_chunk_ptr) return HeapFull(size), 0;
             g_chunk_end = g_chunk_ptr + (1 << 20);
         }
         block = g_chunk_ptr;

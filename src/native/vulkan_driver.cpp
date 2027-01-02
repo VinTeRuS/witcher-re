@@ -369,6 +369,10 @@ void SelectVulkanDriver() {
         setenv("FD_DEV_FEATURES", fd.c_str(), 0);
         Log("vulkan: %s: Turnip with FD_DEV_FEATURES=%s", model.c_str(), getenv("FD_DEV_FEATURES"));
     }
+    // Adreno 7xx/8xx with DXVK 2.x: stretched leaves and branches (710 #15, 720 #12). Shaders index constants
+    // relatively, and Turnip copies such a buffer into its constant file, where reads outside the copy are garbage.
+    // Mesa's own driconf turns that off for DXVK up to 2.3.0 (so 1.10 draws right), not for the 2.5.3 shipped here.
+    if (a7xx || a8xx) setenv("tu_allow_oob_indirect_ubo_loads", "true", 0);
     const char* libdir = getenv("WITCHERRE_NATIVE_LIB_DIR");  // set by GameActivity: the APK's extracted libraries
     if (!libdir) {
         LogSystemDevice();

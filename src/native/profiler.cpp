@@ -191,7 +191,7 @@ void OnSample(int, siginfo_t* info, void* context) {  // stores only: the guest 
 
 // The game module's exported functions by address: dladdr walks all of them for every sample.
 struct Symbols {
-    uintptr_t base = 0;
+    uintptr_t base = 0, end = 0;
     std::vector<std::pair<uintptr_t, std::pair<uintptr_t, const char*>>> v;  // start, end, name
 };
 
@@ -199,9 +199,11 @@ int ReadSymbols(dl_phdr_info* m, size_t, void* out) {
     const uintptr_t self = reinterpret_cast<uintptr_t>(&ReadSymbols);
     const ElfW(Dyn)* dyn = nullptr;
     bool ours = false;
+    uintptr_t end = 0;
     for (int i = 0; i < m->dlpi_phnum; ++i) {
         const auto& p = m->dlpi_phdr[i];
         if (p.p_type == PT_LOAD && self - (m->dlpi_addr + p.p_vaddr) < p.p_memsz) ours = true;
+        if (p.p_type == PT_LOAD) end = std::max<uintptr_t>(end, m->dlpi_addr + p.p_vaddr + p.p_memsz);
         if (p.p_type == PT_DYNAMIC) dyn = reinterpret_cast<const ElfW(Dyn)*>(m->dlpi_addr + p.p_vaddr);
     }
     if (!ours || !dyn) return 0;
@@ -227,6 +229,7 @@ int ReadSymbols(dl_phdr_info* m, size_t, void* out) {
     }
     Symbols& s = *static_cast<Symbols*>(out);
     s.base = m->dlpi_addr;
+    s.end = end;
     for (uint32_t i = 1; i < count; ++i)
         if (sym[i].st_shndx != SHN_UNDEF && sym[i].st_size && (sym[i].st_info & 15) == STT_FUNC) {
             const uintptr_t start = s.base + sym[i].st_value;
@@ -247,6 +250,17 @@ std::string SampleName(uintptr_t pc, bool* game) {
     }
     Dl_info info{};
     char buf[256];
+    // A static function of the module: dladdr would find no name either, after walking every symbol (0.1 ms a sample).
+    if (pc >= symbols.base && pc < symbols.end) {
+        if (game) *game = true;
+#ifdef __ANDROID__
+        const char* const self = "libmain.so";
+#else
+        const char* const self = "witcher-native";
+#endif
+        snprintf(buf, sizeof buf, "%s+0x%lx", self, (unsigned long)((pc - symbols.base) & ~uintptr_t(255)));
+        return buf;
+    }
     if (!pc || !dladdr(reinterpret_cast<void*>(pc), &info) || !info.dli_fname) return "?";
     if (game) *game = reinterpret_cast<uintptr_t>(info.dli_fbase) == symbols.base;
     const char* lib = strrchr(info.dli_fname, '/');
@@ -326,6 +340,31 @@ void StartSampler(Sampled& into) {
 
 bool Sampling() { return SettingInt("profile", 0) && !SettingInt("cpu_profile", 0); }  // both use SIGPROF
 
+// Every player's log: where the main thread is in ordinary play, one line a minute (about 0.5 KB, at most 1.5).
+// Frames over 100 ms and the 2 s of work after one stay out: loads and hitches, which have their own slow-frame lines.
+void PlayProfile(uint32_t from, uint32_t head, double ms) {
+    static std::vector<std::pair<uintptr_t, uintptr_t>> samples;
+    static double played = 0, hold = 0;  // ms
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const double wall = std::chrono::duration<double, std::milli>(now - last).count();
+    last = now;
+    if (ms > 100) hold = 2000;
+    if (hold > 0) {
+        hold -= ms;
+        return;
+    }
+    for (uint32_t k = head - std::min(head - from, kSamples); k != head; ++k)
+        samples.push_back({g_main.pc[k % kSamples], g_main.lr[k % kSamples]});
+    played += wall;
+    if (played < 60000 || samples.empty()) return;
+    played = 0;
+    std::thread([samples = std::move(samples)] {  // named on another thread: ~25 ms on the PC
+        Log("profile of play, %zu samples:%.1500s", samples.size(), TopNames(samples, 25, false).c_str());
+    }).detach();
+    samples.clear();
+}
+
 }  // namespace
 
 thread_local bool tl_main_thread = false;
@@ -363,6 +402,7 @@ void PerfSlowFrame(uint64_t frame, double ms) {
 #endif
     const uint32_t head = g_main.n.load(std::memory_order_acquire), from = first;
     first = head;
+    if (!Sampling()) PlayProfile(from, head, ms);  // with `profile` the perf lines list them every 10 s
     if (ms <= (profile ? 200 : 1000) || head == from) return;
     // Named on another thread: a dladdr per sample made the frame after every slow one slow as well.
     std::thread([frame, samples = Since(g_main, from, head)] {
